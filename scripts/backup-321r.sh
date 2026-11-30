@@ -31,6 +31,14 @@ ls -1dt "$STAGE"/*/ "$STAGE"/*.gz 2>/dev/null | tail -n +3 | xargs -r rm -rf
 # Пути: в контейнере /var/lib/pgwal УЖЕ каталог приложения (хост /var/lib/pgwal/<app>).
 for d in /var/lib/dbdata/pg-*; do
   app="${d##*/pg-}"; [ -d "$d" ] || continue
+  # Остатки не бэкапим: *.retired-* — отставные данные после app-move/app-member,
+  # а без запущенного контейнера basebackup невозможен вовсе. Альфа-тест: задача
+  # лезла в могилки инстансов, падала и пачкала итог («копии стареют» выросло из этого).
+  case "$d" in
+    *.retired-*) log "pg-$app: отставные данные (*.retired-*) — не бэкапим"; continue ;;
+  esac
+  docker ps --format '{{.Names}}' | grep -qx "pg-$app" \
+    || { log "pg-$app: контейнер не запущен — basebackup невозможен, пропуск"; continue; }
   port="$(sed -n 's/^port: *//p' "/etc/db/apps.d/$app.yaml" 2>/dev/null | sed 's/#.*//; s/ *$//')"
   ok=""
   err=""
@@ -58,6 +66,12 @@ done
 # --- 2) MongoDB: mongodump каждого локального инстанса (арбитр пропускаем — данных нет) ---
 for d in /var/lib/dbdata/mongo-*; do
   app="${d##*/mongo-}"; [ -d "$d" ] || continue
+  # Остатки и незапущенные — как в цикле PG: дамп с могилки всегда падает.
+  case "$d" in
+    *.retired-*) log "mongo-$app: отставные данные (*.retired-*) — не бэкапим"; continue ;;
+  esac
+  docker ps --format '{{.Names}}' | grep -qx "mongod-$app" \
+    || { log "mongo-$app: контейнер не запущен — дамп невозможен, пропуск"; continue; }
   arb="$(sed -n 's/^arbiter: *//p' "/etc/db/apps.d/$app.yaml" 2>/dev/null | sed 's/#.*//; s/ *$//')"
   if [ "$arb" = "$ME" ]; then
     log "mongo-$app: я арбитр — данных нет, дамп пропущен"
