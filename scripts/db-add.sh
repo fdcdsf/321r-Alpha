@@ -427,7 +427,7 @@ EOF
 #!/usr/bin/env bash
 set -euo pipefail
 APP="@APP@"
-prim=$(docker exec mongod-@APP@ mongosh --quiet --eval 'try { print(rs.getPrimary()) } catch (e) { print("") }')
+prim=$(docker exec mongod-@APP@ mongosh --quiet --eval 'try { print(db.hello().primary || "") } catch (e) { print("") }')
 if [ -z "$prim" ] || [ "$prim" = "null" ]; then echo "нет первичного — сверку состава пропускаю"; exit 0; fi
 docker exec mongod-@APP@ mongosh --quiet "mongodb://${prim}" --eval '
 var want = [@WANT@];

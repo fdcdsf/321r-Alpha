@@ -29,7 +29,10 @@ docker ps --format '{{.Names}}' | grep -qx "$CONT" || {
 local_eval() { docker exec "$CONT" mongosh --quiet --eval "$1" 2>/dev/null || true; }
 prim_eval()  { # $1 = js — выполняем на ПЕРВИЧНОМ (иначе rs.add/remove отвергаются)
   local p
-  p="$(local_eval 'try { print(rs.getPrimary()) } catch (e) { print("") }')"
+  # db.hello().primary, а НЕ rs.getPrimary(): в mongosh последнего нет вовсе
+  # («TypeError: rs.getPrimary is not a function») — поиск первичного всегда
+  # давал пустоту и «нет первичного» при живой реплика-сети (альфа-тест).
+  p="$(local_eval 'try { print(db.hello().primary || "") } catch (e) { print("") }')"
   [ -n "$p" ] && [ "$p" != "null" ] || { echo "нет первичного у rs_${APP}" >&2; return 1; }
   docker exec "$CONT" mongosh --quiet "mongodb://${p}" --eval "$1"
 }
@@ -50,7 +53,7 @@ case "$CMD" in
     ;;
 
   primary)
-    p="$(local_eval 'try { print(rs.getPrimary()) } catch (e) { print("") }')"
+    p="$(local_eval 'try { print(db.hello().primary || "") } catch (e) { print("") }')"
     [ -n "$p" ] && [ "$p" != "null" ] || { echo "нет первичного" >&2; exit 1; }
     echo "$p"
     ;;
