@@ -20,6 +20,12 @@ WAL="/var/lib/pgwal/${APP}"
 PORT="$(sed -n 's/^port: *//p' "/etc/db/apps.d/${APP}.yaml" 2>/dev/null | sed 's/#.*//; s/ *$//')"
 PORT="${PORT:-5432}"
 
+# Замок одиночного исполнения: пересборку зовут и дрилл, и автолечение db-guard —
+# без замка одна чистит PGDATA, пока другая уже подняла контейнер (альфа-тест:
+# «No such container: pg-…» сразу после Started и стендбай «не поднялся за 3 мин»).
+exec 9>"/var/lock/321r-pgrebuild-${APP}.lock"
+flock -n 9 || { echo "pg-rebuild-standby: пересборка $APP уже идёт — пропуск"; exit 0; }
+
 cd "/opt/db/pg-${APP}"
 echo "останавливаю pg-${APP}..."
 docker compose down
