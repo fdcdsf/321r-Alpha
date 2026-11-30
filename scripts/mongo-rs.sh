@@ -122,13 +122,15 @@ case "$CMD" in
     ;;
 
   prio)
-    # единственный приоритетный = единственный, кто может стать первичным.
-    # Так плановый фейловер детерминирован: после stepDown выбора нет.
+    # ЦЕЛЬ — самый приоритетный (2), остальные избираемы (1). Нельзя опускать
+    # остальных до 0: mongo отказывает в reconfig («не избираем в новой
+    # конфигурации») — так группа защищена от конфигурации без выборного
+    # (вскрыто альфа-тестом). Детерминизм выборов даёт разница приоритетов 2:1.
     [ -n "$H" ] || { echo "нужен host:port" >&2; exit 1; }
     in_rs "$H" || { echo "$H не в составе rs_${APP} — приоритеты не трогаю (иначе никто не сможет стать первичным)" >&2; exit 1; }
     out="$(prim_eval "var c = rs.conf(); var p1 = '$H'; var ch = false;
 c.members.forEach(function (m) { if (m.arbiterOnly) return;
-  var w = (m.host === p1) ? 1 : 0;
+  var w = (m.host === p1) ? 2 : 1;
   var cur = (m.priority === undefined ? 1 : m.priority);
   if (cur !== w) { m.priority = w; ch = true; } });
 if (ch) { try { rs.reconfig(c); print('reconfig ok') } catch (e) { print('reconfig err: ' + e) } } else { print('pri ok') }")"
