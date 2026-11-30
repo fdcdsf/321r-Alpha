@@ -22,7 +22,7 @@ ERRS=""
 mapfile -t NODES < <(awk '{print $1}' /etc/db/nodes.map)
 ME="$(awk -v s="$(hostname)" '$3==s{print $1}' /etc/db/nodes.map)"
 holds_copy_of() { # $1 = алиас источника → 0, если его копии должны лежать У НАС
-  local n i idx=-1 N=${#NODES[@]}
+  local n i=0 idx=-1 N=${#NODES[@]}
   [ -n "$ME" ] || return 0   # нода не в nodes.map — проверяем всё (лучше ложная тревога)
   for n in "${NODES[@]}"; do [ "$n" = "$1" ] && idx=$i; i=$((i + 1)); done
   [ "$idx" -ge 0 ] || return 1
@@ -113,6 +113,13 @@ EOF
       else
         ERRS="$ERRS $name:pg-start"; echo "  PG smoke: не поднялся"
         docker logs verify-pg 2>&1 | grep -B2 FATAL | tail -6 | sed 's/^/    /'
+        # Самодиагностика: покажем, что ПРИМЕНИЛОСЬ. Альфа-тест: с
+        # recovery_target='immediate' PG отвечал «target не достигнут» — без
+        # effective-настроек такое не диагностируется.
+        docker exec verify-pg psql -U postgres -tAc \
+          "SHOW recovery_target; SHOW recovery_target_action; SHOW restore_command" 2>/dev/null \
+          | sed 's/^/    effective: /'
+        tail -6 "$SCRATCH/pgdata/postgresql.auto.conf" 2>/dev/null | sed 's/^/    auto.conf: /'
       fi
       docker rm -f verify-pg >/dev/null 2>&1
     else
