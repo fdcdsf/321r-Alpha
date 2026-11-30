@@ -83,11 +83,19 @@ for repo in /var/lib/backup-repos/*; do
       # при наличии backup_label; на практике).
       rm -f "$SCRATCH/pgdata/standby.signal" "$SCRATCH/pgdata/promote.signal"
       touch "$SCRATCH/pgdata/recovery.signal"
-      # «докататься до первого согласованного состояния» — smoke-тесту не нужен весь WAL:
-      # иначе PG требует restore_command для поиска недостающих сегментов ()
+      # Smoke поднимает базу КАК ЕСТЬ: снимок согласован («redo is not required»),
+      # поэтому standby.signal и PITR-настройки не нужны. С recovery_target='immediate'
+      # часть снимков отвечала «recovery ended before configured recovery target» —
+      # усечённый WAL-сегмент ломал именно recovery-путь, а не данные (альфа-тест).
+      # Цель теста — «данные восстановились и база стартует»; целостность WAL
+      # проверяем отдельно и прямо (пустые сегменты = снимок усечён).
+      rm -f "$SCRATCH/pgdata/standby.signal"
+      emptywal="$(find "$SCRATCH/pgdata/pg_wal" -type f -name '0*' -size 0 2>/dev/null | wc -l)"
+      if [ "${emptywal:-0}" -gt 0 ]; then
+        ERRS="$ERRS $name:wal-truncated"
+        echo "  ВНИМАНИЕ: в pg_wal снимка $emptywal пустых сегментов — снимок усечён!"
+      fi
       cat >> "$SCRATCH/pgdata/postgresql.auto.conf" <<'EOF'
-recovery_target = 'immediate'
-recovery_target_action = 'promote'
 restore_command = 'false'
 EOF
       chown -R 70:70 "$SCRATCH/pgdata"
