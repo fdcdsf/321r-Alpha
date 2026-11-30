@@ -96,7 +96,18 @@ targets="$(awk -v me="$ME" '
 ' /etc/db/nodes.map)"
 for ip in $targets; do
   repo="sftp:root@$ip:/var/lib/backup-repos/$ME"
-  $NICE restic -r "$repo" snapshots >/dev/null 2>&1 || $NICE restic -r "$repo" init >/dev/null 2>&1 || { ERRS="$ERRS init->$ip"; continue; }
+  # Репозиторий мог не открыться по СЕТИ (мигание в окне бэкапов): «config file already
+  # exists» означает, что он ЕСТЬ — идём бэкапить. init — только для нового репозитория;
+  # ошибкой считаем лишь настоящий отказ. Альфа-тест: мигание проверки превращалось в
+  # ПРОПУЩЕННУЮ копию с неверной подписью «init->…» — копии молча старели на дни.
+  if ! $NICE restic -r "$repo" snapshots >/dev/null 2>&1; then
+    iout="$($NICE restic -r "$repo" init 2>&1)" || {
+      case "$iout" in
+        *"config file already exists"*) log "репозиторий $ip: уже инициализирован (проверка мигнула) — продолжаю" ;;
+        *) ERRS="$ERRS init->$ip"; log "репозиторий $ip: $iout"; continue ;;
+      esac
+    }
+  fi
   if $NICE restic -r "$repo" backup "$STAGE" >/dev/null 2>&1; then
     $NICE restic -r "$repo" forget --keep-daily 30 --keep-weekly 12 --keep-monthly 12 --prune >/dev/null 2>&1
     ok=$((ok+1)); log "репозиторий $ip: снимок ок"
