@@ -75,22 +75,30 @@ d_pg-failover() {
   app="$(apps_of pg | head -1)"
   [ -n "$app" ] || { echo "  нет pg-приложений — пропущен"; return 2; }
   p="$(pg_prim "$app")"; [ -n "$p" ] || return 1
+  # ПРИЕМНИК неизвестен заранее: промоушен идёт на «следующего по цепи», поэтому
+  # опрашиваем ВСЕ члены placement кроме жертвы (иначе ложный провал: альфа-тест,
+  # промоушен был на nl1 за 5 с, а дрилл ждал его на hel1 и объявил отказ).
   other=""; for n in $(place_of "$app"); do [ "$n" = "$p" ] || other="$n"; done
   [ -n "$other" ] || { echo "  нужен второй узел в placement — пропущен"; return 2; }
-  echo "  жертва: $p (первичный $app), приемник: $other"
+  echo "  жертва: $p (первичный $app); кандидаты: $(place_of "$app" | tr '\n' ' ')"
   t=$(date +%s)
   run_on "$p" "cd /opt/db/pg-$app && docker compose stop >/dev/null"
   dl=$(( t + 180 ))
+  winner=""
   while [ "$(date +%s)" -lt "$dl" ]; do
-    pg_is_primary "$other" "$app" && { ok=1; break; }
+    for n in $(place_of "$app"); do
+      [ "$n" = "$p" ] && continue
+      if pg_is_primary "$n" "$app"; then winner="$n"; break; fi
+    done
+    [ -n "$winner" ] && { ok=1; break; }
     sleep 3
   done
   rv=$(( $(date +%s) - t ))
-  [ -n "$ok" ] || { fact "новый первичный не появился за 180 с"; return 1; }
-  fact "новый первичный ($other) за ${rv} с (норма ≤120 с)"
+  [ -n "$ok" ] || { fact "новый первичный не появился за 180 с (опрошены все члены placement)"; return 1; }
+  fact "новый первичный ($winner) за ${rv} с (норма ≤120 с)"
   [ "$rv" -le 120 ] || fact "НОРМА ПРЕВЫШЕНА: ${rv} с > 120 с"
   pg_vip_ok "$app" && fact "запись через VIP идёт на нового первичного" || { fact "VIP не ведёт на нового первичного"; return 1; }
-  run_on "$other" "grep -q 'server primary $(map_ip "$other")' /opt/db/proxy/haproxy.cfg" \
+  run_on "$winner" "grep -q 'server primary $(map_ip "$winner")' /opt/db/proxy/haproxy.cfg" \
     && fact "прокси переключён на нового первичного" || fact "внимание: прокси не переключился сам (см. db-guard)"
   echo "  возвращаю жертву..."
   run_on "$p" "cd /opt/db/pg-$app && docker compose start >/dev/null"
@@ -201,8 +209,12 @@ d_mesh-down() {
   run_on "$victim" 'systemctl start awg0'
   dl=$(( $(date +%s) + 90 ))
   while [ "$(date +%s)" -lt "$dl" ]; do
-    hs="$(run_on "$victim" "awg show wg0 latest-handshakes 2>/dev/null | awk '{print (systime()-\$2)}' | sort -n | tail -1")"
-    case "$hs" in (*[!0-9]*) ;; (*) [ "$hs" -lt 60 ] && { ok=1; break; } ;; esac
+    # Свежайшее рукопожатие по всем парам (без имени интерфейса: он awg0, а не wg0;
+    # пустые/нулевые метки — «рукопожатия ещё не было», а не повод сыпать ошибками).
+    hs="$(run_on "$victim" "awg show latest-handshakes 2>/dev/null | awk '{print \$2}' | sort -n | tail -1")"
+    age=""
+    case "$hs" in (''|0) ;; (*) age=$(( $(date +%s) - hs )) ;; esac
+    [ -n "$age" ] && [ "$age" -le 90 ] && { ok=1; break; }
     sleep 5
   done
   [ -n "$ok" ] && fact "рукопожатия меша восстановились за ≤90 с" || { fact "меш на $victim не восстановился за 90 с"; return 1; }
