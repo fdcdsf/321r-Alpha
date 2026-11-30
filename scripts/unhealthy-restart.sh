@@ -50,7 +50,7 @@ if [ -f /etc/amnezia/amneziawg/wg0.conf ] && [ "$(cut -d. -f1 /proc/uptime)" -gt
     last="$(stat -c %Y /var/log/mesh-heal.log 2>/dev/null || echo 0)"
     if [ $(( $(date +%s) - last )) -ge 180 ]; then
       (
-        flock -n 8 || exit 0
+        flock -n 9 || exit 0
         echo "$(date -Is) mesh-heal: awg0 неактивен или рукопожатия старше 120 с (hs=${hs:-нет}) — перезапуск" >> /var/log/mesh-heal.log
         systemctl restart awg0 >/dev/null 2>&1 || true
       ) 9>/var/lock/321r-mesh-heal.lock
