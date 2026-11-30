@@ -95,6 +95,32 @@ case "$CMD" in
     exit 1
     ;;
 
+  caughtup)
+    # ждём, пока член ДОГОНИТ реплику (отставание optimeDate от первичного <= LAG с).
+    # Без этого плановый фейловер упирается в честный отказ mongo: «not electable
+    # under the new configuration» на reconfig и «No electable secondaries caught up»
+    # на stepDown (вскрыто альфа-тестом: вступивший только что SECONDARY — не «догнавший»).
+    [ -n "$H" ] || { echo "нужен host:port члена" >&2; exit 1; }
+    LAG="${4:-3}"; TMO="${5:-600}"
+    deadline=$(( $(date +%s) + TMO ))
+    d="?"
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+      d="$(local_eval "try {
+        var s = rs.status();
+        var pri = s.members.filter(function (x) { return x.stateStr === 'PRIMARY' })[0];
+        var me  = s.members.filter(function (x) { return x.name === '$H' })[0];
+        print((pri && me) ? ((new Date(pri.optimeDate) - new Date(me.optimeDate)) / 1000) : -1);
+      } catch (e) { print(-1) }")"
+      case "$d" in
+        ''|-1) ;;
+        *) if [ "${d%.*}" -le "$LAG" ] 2>/dev/null; then echo "$H: отставание ${d}с (≤ ${LAG}с)"; exit 0; fi ;;
+      esac
+      sleep 5
+    done
+    echo "$H: не догнал реплику за ${TMO} с (отставание ${d} с)" >&2
+    exit 1
+    ;;
+
   prio)
     # единственный приоритетный = единственный, кто может стать первичным.
     # Так плановый фейловер детерминирован: после stepDown выбора нет.
