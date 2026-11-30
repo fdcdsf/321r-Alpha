@@ -35,14 +35,16 @@ for repo in /var/lib/backup-repos/*; do
   [ -d "$repo" ] || continue
   name="$(basename "$repo")"
   echo "== репозиторий $name =="
+  # Топология — В НАЧАЛЕ цикла: непустые остатки (старые снимки чужих копий) иначе
+  # проходят полную проверку и ложно краснеют «СТАРО» (альфа-тест: spb1 на nl1).
+  if ! holds_copy_of "$name"; then
+    echo "  по топологии копии $name здесь не лежат (остаток каталога) — пропуск"
+    continue
+  fi
   cnt="$( { restic -r "$repo" snapshots 2>/dev/null || true; } | grep -cE '^[0-9a-f]{8} ' || true)"
   if [ "${cnt:-0}" = 0 ]; then
-    if holds_copy_of "$name"; then
-      ERRS="$ERRS $name:empty"
-      echo "  ПУСТО: копии $name должны лежать здесь, а снимков НЕТ"
-    else
-      echo "  пуст — по топологии копии $name здесь не лежат (остаток каталога), пропуск"
-    fi
+    ERRS="$ERRS $name:empty"
+    echo "  ПУСТО: копии $name должны лежать здесь, а снимков НЕТ"
     continue
   fi
   # Свежесть КОПИИ: данные могут быть свежими, а копия — трёхдневной (альфа-тест:
@@ -139,7 +141,9 @@ EOF
   # --- архивы mongo и конфигов читаются ---
   for m in "$stage"/mongo-*.gz; do
     [ -e "$m" ] || continue
-    gzip -t "$m" 2>/dev/null && echo "  mongo: $(basename "$m") читается" || { ERRS="$ERRS $name:mongo-gzip"; }
+    # Имя файла при провале ОБЯЗАТЕЛЬНО: без него «mongo-gzip» не диагностируется
+    gzip -t "$m" 2>/dev/null && echo "  mongo: $(basename "$m") читается" \
+      || { ERRS="$ERRS $name:mongo-gzip"; echo "  mongo: $(basename "$m") НЕ читается ($(du -h "$m" | cut -f1))"; }
   done
   for t in "$stage"/configs-*.tar.gz; do
     [ -e "$t" ] || continue
