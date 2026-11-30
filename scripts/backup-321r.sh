@@ -85,6 +85,9 @@ for d in /var/lib/dbdata/mongo-*; do
     if docker exec "mongod-$app" mongodump --archive --gzip > "$STAGE/mongo-$app-$STAMP.archive.gz" 2>/dev/null; then
       log "mongo-$app: dump ок со второй попытки"
     else
+      # Мусор убираем: иначе пустой архив уезжает в снимок и краснеет в проверке
+      # (альфа-тест: «mongo-gzip» вёл на 0-байтовые файлы от падавших дампов).
+      rm -f "$STAGE/mongo-$app-$STAMP.archive.gz"
       ERRS="$ERRS mongo-$app-dump"
     fi
   fi

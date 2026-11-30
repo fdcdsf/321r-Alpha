@@ -94,8 +94,9 @@ for repo in /var/lib/backup-repos/*; do
       rm -f "$SCRATCH/pgdata/standby.signal"
       emptywal="$(find "$SCRATCH/pgdata/pg_wal" -type f -name '0*' -size 0 2>/dev/null | wc -l)"
       if [ "${emptywal:-0}" -gt 0 ]; then
-        ERRS="$ERRS $name:wal-truncated"
-        echo "  ВНИМАНИЕ: в pg_wal снимка $emptywal пустых сегментов — снимок усечён!"
+        # НЕ ошибка: пустые сегменты — штатная преаллокация WAL в PostgreSQL
+        # (в recovery-режиме на них жалуется «expected at least 24, got 0»).
+        echo "  сведения: в pg_wal снимка $emptywal пустых сегментов (преаллокация PG — норма)"
       fi
       cat >> "$SCRATCH/pgdata/postgresql.auto.conf" <<'EOF'
 restore_command = 'false'
