@@ -31,3 +31,27 @@ if [ -d /opt/remnanode ] && [ "$(cut -d. -f1 /proc/uptime)" -gt 300 ]; then
     ) 9>/var/lock/321r-mask-heal.lock
   fi
 fi
+
+# Меш (awg0): интерфейс лежит ИЛИ рукопожатия старше 120 с — поднимаем сами.
+# Альфа-тест: дрилл mesh-down оставил ноду с остановленным мешом, а её лечение шло
+# через этот же меш — нода осталась вне управления, и следующие проверки (ddns,
+# restore) ложно падали. Нода с упавшим мешом должна лечиться САМА, не дожидаясь
+# центра: управление идёт через меш, и снаружи её уже не достучаться.
+if [ -f /etc/amnezia/amneziawg/wg0.conf ] && [ "$(cut -d. -f1 /proc/uptime)" -gt 120 ]; then
+  hs=""
+  if command -v awg >/dev/null 2>&1; then
+    hs="$(awg show latest-handshakes 2>/dev/null | awk '{print $2}' | sort -n | tail -1)"
+  fi
+  stale=1
+  [ -n "$hs" ] && [ "$hs" -gt 0 ] 2>/dev/null && [ $(( $(date +%s) - hs )) -lt 120 ] && stale=0
+  if [ "$(systemctl is-active awg0 2>/dev/null || true)" != "active" ] || [ "$stale" = 1 ]; then
+    last="$(stat -c %Y /var/log/mesh-heal.log 2>/dev/null || echo 0)"
+    if [ $(( $(date +%s) - last )) -ge 180 ]; then
+      (
+        flock -n 8 || exit 0
+        echo "$(date -Is) mesh-heal: awg0 неактивен или рукопожатия старше 120 с (hs=${hs:-нет}) — перезапуск" >> /var/log/mesh-heal.log
+        systemctl restart awg0 >/dev/null 2>&1 || true
+      ) 9>/var/lock/321r-mesh-heal.lock
+    fi
+  fi
+fi

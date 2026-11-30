@@ -219,7 +219,14 @@ d_mesh-down() {
   done
   [ -n "$ok" ] && fact "рукопожатия меша восстановились за ≤90 с" || { fact "меш на $victim не восстановился за 90 с"; return 1; }
 }
-r_mesh-down() { local a; for a in "${NODES[@]}"; do run_on "$a" 'systemctl start awg0 >/dev/null 2>&1'; done; }
+r_mesh-down() {
+  # Жертва сама не доступна через меш (он и лежит) — её лечит САМОЛЕЧЕНИЕ МЕША
+  # (unhealthy-restart → mesh-heal, тик раз в минуту). Здесь лишь поднимаем awg0
+  # на тех нодах, куда ещё есть путь, и даём жертве время прийти в себя.
+  local a
+  for a in "${NODES[@]}"; do run_on "$a" 'systemctl start awg0 >/dev/null 2>&1'; done
+  sleep 5
+}
 
 # --- Зависший (unhealthy) контейнер чинится сам ---
 d_unhealthy() {
