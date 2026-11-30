@@ -184,9 +184,10 @@ step "WARP-туннель для mtproto (обход РКН; только mtprot
 for a in $(node_names); do
   ncp "$a" "$ROOT/scripts/warp-321r.sh" /usr/local/bin/warp-321r.sh
   ncp "$a" "$H/warp.service" /etc/systemd/system/warp.service
+  # НЕ включаем службу везде: без индивидуального конфига она «enabled, но не active»
+  # и давала ложный алерт systemd/warp.service недоступен (альфа-тест).
   nssh "$a" 'chmod +x /usr/local/bin/warp-321r.sh
-    systemctl daemon-reload
-    systemctl enable warp.service >/dev/null 2>&1 || true'
+    systemctl daemon-reload'
 done
 # Один файл на весь кластер запрещён: для каждой ноды свой приватный ключ WARP.
 # Инвентарь: WARP_CONF_a=/path/a.conf (или отдельная загрузка через бот).
@@ -209,9 +210,12 @@ pids=()
 for a in $(node_names); do
   (
     if nssh "$a" '[ -f /etc/amnezia/amneziawg/warp.conf ]'; then
-      nssh "$a" 'systemctl start warp.service >/dev/null 2>&1 || true
+      nssh "$a" 'systemctl enable warp.service >/dev/null 2>&1 || true
+        systemctl start warp.service >/dev/null 2>&1 || true
         sleep 1; /usr/local/bin/warp-321r.sh status' || echo "warp: не поднялся (см. awg show warp)"
     else
+      # включённая без конфига служба = ложный алерт мониторинга — гасим
+      nssh "$a" 'systemctl disable warp.service >/dev/null 2>&1 || true'
       echo "warp: нет конфига — пропущен"
     fi
   ) 2>&1 | sed "s/^/[$a] /" &

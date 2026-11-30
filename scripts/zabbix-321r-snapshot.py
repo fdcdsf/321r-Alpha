@@ -99,6 +99,8 @@ def collect():
         if Path('/etc/systemd/system/' + name).exists() or Path('/lib/systemd/system/' + name).exists():
             if run('systemctl', 'is-enabled', name).strip() not in ('enabled', 'static'):
                 continue  # например, tgbot отключён на не-control нодах
+            if name == 'warp.service' and not Path('/etc/amnezia/amneziawg/warp.conf').exists():
+                continue  # WARP ставится только на нодах с индивидуальным конфигом
             services['systemd/' + name] = int(run('systemctl', 'is-active', name).strip() == 'active')
     for path in Path('/etc/db/apps.d').glob('*.yaml'):
         name = path.stem
