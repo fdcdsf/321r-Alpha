@@ -15,10 +15,46 @@ SCRATCH="$(mktemp -d /tmp/verify-XXXXXX)"
 trap 'docker rm -f verify-pg >/dev/null 2>&1; rm -rf "$SCRATCH"' EXIT
 ERRS=""
 
+# Какие репозитории вообще ДОЛЖНЫ быть на этой ноде: копии кладут две следующие ноды
+# по списку, то есть получатель держит копии двух ПРЕДЫДУЩИХ источников. Пустой каталог
+# чужого источника — нормальный остаток, а не провал (альфа-тест: проверка спотыкалась
+# о такие остатки и рапортовала «restore: FAIL» на пустом репозитории).
+mapfile -t NODES < <(awk '{print $1}' /etc/db/nodes.map)
+ME="$(awk -v s="$(hostname)" '$3==s{print $1}' /etc/db/nodes.map)"
+holds_copy_of() { # $1 = алиас источника → 0, если его копии должны лежать У НАС
+  local n i idx=-1 N=${#NODES[@]}
+  [ -n "$ME" ] || return 0   # нода не в nodes.map — проверяем всё (лучше ложная тревога)
+  for n in "${NODES[@]}"; do [ "$n" = "$1" ] && idx=$i; i=$((i + 1)); done
+  [ "$idx" -ge 0 ] || return 1
+  [ "$ME" = "${NODES[$(((idx + 1) % N))]}" ] && return 0
+  [ "$ME" = "${NODES[$(((idx + 2) % N))]}" ] && return 0
+  return 1
+}
+
 for repo in /var/lib/backup-repos/*; do
   [ -d "$repo" ] || continue
   name="$(basename "$repo")"
   echo "== репозиторий $name =="
+  cnt="$( { restic -r "$repo" snapshots 2>/dev/null || true; } | grep -cE '^[0-9a-f]{8} ' || true)"
+  if [ "${cnt:-0}" = 0 ]; then
+    if holds_copy_of "$name"; then
+      ERRS="$ERRS $name:empty"
+      echo "  ПУСТО: копии $name должны лежать здесь, а снимков НЕТ"
+    else
+      echo "  пуст — по топологии копии $name здесь не лежат (остаток каталога), пропуск"
+    fi
+    continue
+  fi
+  # Свежесть КОПИИ: данные могут быть свежими, а копия — трёхдневной (альфа-тест:
+  # маяк рапортовал «бэкап 5 ч назад», пока копии устарели на дни без единого писка).
+  last="$( { restic -r "$repo" snapshots --compact 2>/dev/null || true; } | awk '/^[0-9a-f]{8} /{t=$2" "$3} END{print t}')"
+  last_epoch="$(date -u -d "$last" +%s 2>/dev/null || echo 0)"
+  if [ $(( $(date +%s) - last_epoch )) -gt 93600 ]; then
+    ERRS="$ERRS $name:stale"
+    echo "  СТАРО: последний снимок $last (старше 26 ч) — копия отстаёт!"
+  else
+    echo "  свежесть: ок (последний снимок $last)"
+  fi
   restic -r "$repo" check --read-data-subset=5% >/dev/null 2>&1 || { ERRS="$ERRS $name:check"; echo "  check: FAIL"; continue; }
   echo "  check: ок"
   # Ошибку печатаем целиком (хвост): молчащий «FAIL» не диагностируется — альфа-тест.
