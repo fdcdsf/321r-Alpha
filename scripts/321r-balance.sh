@@ -30,7 +30,8 @@ if [ "${1:-}" = "--apply" ]; then APPLY=1; fi
 echo "=== Ресурсы нод ==="
 printf '%-8s %10s %6s %8s  %s\n' "нода" "RAM МБ" "CPU" "load" "замечание"
 for a in $(node_names); do
-  info="$(nssh "$a" 'echo "$(free -m | awk "/Mem:/{print \$2}") $(nproc) $(cut -d" " -f1 /proc/loadavg)"' 2>/dev/null || echo "0 0 0")"
+  info="0 0 0"
+  info="$(nssh "$a" 'echo "$(free -m | awk "/Mem:/{print \$2}") $(nproc) $(cut -d" " -f1 /proc/loadavg)"' 2>/dev/null)" || info="0 0 0"
   set -- $info
   note=""
   if awk -v l="${3:-0}" -v c="${2:-1}" 'BEGIN{exit !(l>c)}'; then note="ПЕРЕГРУЖЕНА (load > ядер)"; fi
@@ -64,10 +65,11 @@ echo "  первичные БД (сведения; их балансируют d
 for row in "${APPS[@]}"; do
   app="$(app_name "$row")"; engine="$(app_engine "$row")"
   for a in $(app_placement "$row"); do
+    r="?"
     if [ "$engine" = pg ]; then
-      r="$(nssh "$a" "docker exec -u postgres pg-$app psql -U postgres -tAc 'SELECT pg_is_in_recovery()' 2>/dev/null" || echo '?')"
+      r="$(nssh "$a" "docker exec -u postgres pg-$app psql -U postgres -tAc 'SELECT pg_is_in_recovery()' 2>/dev/null")" || r="?"
     else
-      r="$(nssh "$a" "docker exec mongod-$app mongosh --quiet --eval 'try{print(rs.status().myState)}catch(e){print(-1)}' 2>/dev/null" || echo '?')"
+      r="$(nssh "$a" "docker exec mongod-$app mongosh --quiet --eval 'try{print(rs.status().myState)}catch(e){print(-1)}' 2>/dev/null")" || r="?"
     fi
     if [ "$r" = f ] || [ "$r" = 1 ]; then
       echo "    $app → $a"
