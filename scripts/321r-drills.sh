@@ -178,9 +178,12 @@ d_panel-oom() {
     echo "  pangolin не развёрнут — пропущен"; return 2
   fi
   local t rv dl ok=""
-  echo "  убиваю контейнер pangolin на $node (имитация OOM)..."
+  echo "  убиваю ГЛАВНЫЙ ПРОЦЕСС панели на $node (настоящий крах, как при OOM)..."
   t=$(date +%s)
-  run_on "$node" 'docker kill pangolin >/dev/null'
+  # Нельзя docker kill: docker считает это РУЧНОЙ остановкой и не применяет политику
+  # перезапуска (проверено docker events: kill→die→тишина, «stopping restart-manager»).
+  # Убийство PID 1 изнутри — это крах, и unless-stopped поднимает контейнер сам.
+  run_on "$node" 'docker exec pangolin sh -c "kill -9 1" >/dev/null 2>&1 || true'
   dl=$(( t + 60 ))
   while [ "$(date +%s)" -lt "$dl" ]; do
     [ "$(run_on "$node" "docker inspect -f '{{.State.Running}}' pangolin 2>/dev/null")" = "true" ] && { ok=1; break; }
@@ -427,12 +430,20 @@ run_drill() {
     2) RESULT="ПРОПУЩЕН" ;;
     *) RESULT="НЕ ПРОЙДЕН"; FAILED+=("$id") ;;
   esac
-  if declare -F "r_$id" >/dev/null 2>&1; then "r_$id" >/dev/null 2>&1; fi
+  # Восстановление — ОБЯЗАТЕЛЬНО и его следы видны в протоколе: раньше вывод
+  # глотался в /dev/null, и жертва оставалась лежать без единого следа (альфа-тест).
+  RECOVERY=""
+  if declare -F "r_$id" >/dev/null 2>&1; then RECOVERY="$("r_$id" 2>&1)" || true; fi
   {
     echo "## Дрилл $id ($(date '+%F %T')): $RESULT"
     echo "**Метрики и факты:**"
     printf "%b" "${FACTS:-  (нет)}"
     echo
+    if [ -n "$RECOVERY" ]; then
+      echo "**Восстановление:**"
+      printf '%s\n' "$RECOVERY" | sed 's/^/  /'
+      echo
+    fi
   } >> "$PROTO"
   echo "-- итог: $RESULT"
 }

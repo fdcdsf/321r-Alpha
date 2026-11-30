@@ -266,11 +266,12 @@ instance_alive_remote() { # $1=alias чужого узла — его инста
     pg)
       pw="$( { grep ^POSTGRES_PASSWORD= "/etc/db/secrets/$APP.env" 2>/dev/null || true; } | cut -d= -f2)"
       [ -n "$pw" ] || return 1
-      st="$(docker exec -e PGPASSWORD="$pw" "pg-$APP" psql -h "$ip" -p "$PORT" -U postgres -d postgres -tAc 'SELECT pg_is_in_recovery()' 2>/dev/null || true)"
+      # таймауты обязательны: тик не имеет права зависнуть на чужом инстансе
+      st="$(PGCONNECT_TIMEOUT=5 docker exec -e PGPASSWORD="$pw" -e PGCONNECT_TIMEOUT=5 "pg-$APP" psql -h "$ip" -p "$PORT" -U postgres -d postgres -tAc 'SELECT pg_is_in_recovery()' 2>/dev/null || true)"
       [ -n "$st" ] && return 0
       ;;
     mongo)
-      st="$(docker exec "mongod-$APP" mongosh --quiet "mongodb://$ip:$PORT/" --eval 'try{print(rs.status().myState)}catch(e){print(-1)}' 2>/dev/null || true)"
+      st="$(docker exec "mongod-$APP" mongosh --quiet "mongodb://$ip:$PORT/?serverSelectionTimeoutMS=5000&connectTimeoutMS=5000" --eval 'try{print(rs.status().myState)}catch(e){print(-1)}' 2>/dev/null || true)"
       { [ "$st" = 1 ] || [ "$st" = 2 ]; } && return 0
       ;;
   esac
@@ -540,22 +541,38 @@ for REG in /etc/db/apps.d/*.yaml; do
     rec="$(pg_recovery_cached "$APP")"
     [ -d "/var/lib/dbdata/pg-$APP" ] && watch_instance "$APP" "$rec" "pg-$APP"
 
-    # --- самоисцеление стендбая: он не догонит никогда (WAL уже удалён) ---
-    # Симптом: «requested WAL segment … has already been removed» — стендбай отстал
-    # сильнее, чем хранит первичный, и крутится в вечном цикле переподключений.
-    # Альфа-тест: так и остался «ждать возврата» вечно, пока его не пересобрали руками.
-    # Ворота НЕ по «rec=t»: такой стендбай вообще не отвечает («the database system
-    # is starting up») — лечим всё, что не первичный, с этим симптомом в логе.
-    if [ "$rec" != f ] && [ -d "/var/lib/dbdata/pg-$APP" ] \
-      && docker logs --since 6m "pg-$APP" 2>&1 | grep -q "has already been removed"; then
-      last="$(stat -c %Y "$STATE_DIR/rebuild.$APP" 2>/dev/null || echo 0)"
-      if [ $(( now - last )) -ge 600 ]; then
-        touch "$STATE_DIR/rebuild.$APP"
-        log "$APP: стендбай $ME_ALIAS не догонит (WAL уже удалён на первичном) — пересборка pg-rebuild-standby.sh"
-        if /usr/local/bin/pg-rebuild-standby.sh "$APP" >> /var/log/pg-rebuild.log 2>&1; then
-          log "$APP: стендбай $ME_ALIAS пересобран и снова в репликации"
+    # --- самоисцеление стендбая: он не догонит никогда (WAL уже удалён / застрял) ---
+    # Симптом 1: «requested WAL segment … has already been removed» — отстал сильнее,
+    #   чем хранит первичный, и крутится в вечном цикле переподключений.
+    # Симптом 2: инстанс вообще не отвечает дольше 5 минут («the database system is
+    #   starting up» без конца) — альфа-тест: так стендбай сидел сутками, и никто его
+    #   не трогал, потому что «ждать возврата» было нечего.
+    # Пересборка — pg-rebuild-standby.sh, не чаще раза в 10 минут.
+    if [ "$rec" != f ] && [ -d "/var/lib/dbdata/pg-$APP" ]; then
+      wedged=""
+      if [ -z "$rec" ]; then
+        wfile="/run/db-guard-norec.$APP"
+        if [ -f "$wfile" ]; then
+          [ $(( now - $(stat -c %Y "$wfile" 2>/dev/null || echo 0) )) -ge 300 ] && wedged=1
         else
-          log "$APP: пересборка стендбая не удалась — см. /var/log/pg-rebuild.log"
+          touch "$wfile"    # начало тишины — дальше её меряем
+        fi
+      else
+        rm -f "/run/db-guard-norec.$APP"
+      fi
+      if [ -z "$wedged" ] && docker logs --since 6m "pg-$APP" 2>&1 | grep -q "has already been removed"; then
+        wedged=1
+      fi
+      if [ -n "$wedged" ]; then
+        last="$(stat -c %Y "$STATE_DIR/rebuild.$APP" 2>/dev/null || echo 0)"
+        if [ $(( now - last )) -ge 600 ]; then
+          touch "$STATE_DIR/rebuild.$APP"
+          log "$APP: стендбай $ME_ALIAS не догонит (WAL удалён или инстанс молчит) — пересборка pg-rebuild-standby.sh"
+          if /usr/local/bin/pg-rebuild-standby.sh "$APP" >> /var/log/pg-rebuild.log 2>&1; then
+            log "$APP: стендбай $ME_ALIAS пересобран и снова в репликации"
+          else
+            log "$APP: пересборка стендбая не удалась — см. /var/log/pg-rebuild.log"
+          fi
         fi
       fi
     fi
