@@ -42,7 +42,7 @@ echo
 echo "=== Раскладка ==="
 zbx_now=""
 for a in $(node_names); do
-  if nssh "$a" 'docker ps --format "{{.Names}}" | grep -qx zabbix-server' 2>/dev/null; then
+  if (nssh "$a" 'docker ps --format "{{.Names}}" | grep -qx zabbix-server' 2>/dev/null); then
     zbx_now="$zbx_now $a"
   fi
 done
@@ -82,7 +82,7 @@ echo
 echo "=== Вердикт ==="
 bad=0
 for a in $(node_names); do
-  if nssh "$a" 'awk -v l="$(cut -d" " -f1 /proc/loadavg)" -v c="$(nproc)" "BEGIN{exit !(l>c)}"' 2>/dev/null; then
+  if (nssh "$a" 'awk -v l="$(cut -d" " -f1 /proc/loadavg)" -v c="$(nproc)" "BEGIN{exit !(l>c)}"' 2>/dev/null); then
     echo "  ! $a: нагрузка выше числа ядер"
     bad=1
   fi
@@ -103,12 +103,12 @@ if [ "$APPLY" = 1 ]; then
   if [ -n "$zbx_target" ] && [ "$(norm $zbx_now)" != "$(norm $zbx_target)" ]; then
     for a in $zbx_now; do
       case " $zbx_target " in *" $a "*) continue ;; esac
-      nssh "$a" 'cd /opt/zabbix && docker compose stop server >/dev/null 2>&1' || true
+      (nssh "$a" 'cd /opt/zabbix && docker compose stop server >/dev/null 2>&1') || true
       echo "  $a: сервер Zabbix остановлен"
     done
     for a in $zbx_target; do
       case " $zbx_now " in *" $a "*) continue ;; esac
-      nssh "$a" 'cd /opt/zabbix && docker compose up -d server >/dev/null 2>&1' || true
+      (nssh "$a" 'cd /opt/zabbix && docker compose up -d server >/dev/null 2>&1') || true
       echo "  $a: сервер Zabbix запущен (active/standby выберет Zabbix HA сам)"
     done
   fi
