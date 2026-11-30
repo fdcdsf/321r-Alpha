@@ -13,11 +13,15 @@ ZABBIX_ROW=""
 for row in "${APPS[@]}"; do [ "$(app_name "$row")" = zabbix ] && ZABBIX_ROW="$row"; done
 [ -n "$ZABBIX_ROW" ] || fail "в инвентаре нет приложения zabbix — добавьте строку в APPS"
 ZABBIX_PLACEMENT="$(app_placement "$ZABBIX_ROW")"
-ZABBIX_PRIMARY="$(echo "$ZABBIX_PLACEMENT" | awk '{print $1}')"
-# HA-пара серверов Zabbix — из тех же узлов, что и БД.
-STANDBY=""
-for a in $ZABBIX_PLACEMENT; do [ "$a" = "$CONTROL_NODE" ] || { STANDBY="$a"; break; }; done
-[ -n "$STANDBY" ] || fail "HA требует две разные ноды Zabbix (placement: $ZABBIX_PLACEMENT)"
+# HA-пара серверов Zabbix — две ноды с БОЛЬШИМ запасом памяти (автобалансер).
+# Сервер Zabbix тяжёлый: по позиции он уходил на слабую ноду и давал load 13+ при 4 ядрах,
+# кворумные штормы и двойные промоушены (наблюдение альфа-теста). Память меряем здесь же,
+# проверка бюджета ниже остаётся.
+mapfile -t _zbx < <(sorted_by_ram $ZABBIX_PLACEMENT)
+[ "${#_zbx[@]}" -ge 2 ] || fail "HA требует две разные ноды Zabbix (placement: $ZABBIX_PLACEMENT)"
+ZABBIX_PRIMARY="${_zbx[0]}"
+CONTROL_NODE="${_zbx[0]}"
+STANDBY="${_zbx[1]}"
 
 step "Бюджет памяти и отдельная БД Zabbix (первичный + реплики 321r)"
 for a in "$CONTROL_NODE" "$STANDBY"; do

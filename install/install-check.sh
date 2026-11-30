@@ -174,8 +174,12 @@ fi
 
 if [ "${ZABBIX_MODE:-off}" = install ]; then
   echo "== 17. Zabbix HA: сервер, агенты, живые данные и UI =="
-  STANDBY_ZBX=""
-  for a in $(node_names); do [ "$a" = "$CONTROL" ] || STANDBY_ZBX="$a"; done
+  # Пара серверов Zabbix — как её выбирает zabbix-up (автобалансер): две ноды
+  # placement с большим запасом памяти, а не «control + кто-нибудь».
+  ZABBIX_ROW=""
+  for row in "${APPS[@]}"; do [ "$(app_name "$row")" = zabbix ] && ZABBIX_ROW="$row"; done
+  mapfile -t _zbx < <(sorted_by_ram $(app_placement "$ZABBIX_ROW"))
+  ZBX_ACTIVE="${_zbx[0]:-$CONTROL}"; STANDBY_ZBX="${_zbx[1]:-}"
   zbx_primary=0; zbx_standby=0
   for a in $(node_names); do
     role="$(nssh "$a" 'docker exec pg-zabbix psql -U postgres -tAc "SELECT pg_is_in_recovery()" 2>/dev/null' || true)"
@@ -187,12 +191,12 @@ if [ "${ZABBIX_MODE:-off}" = install ]; then
     || fail_c "Zabbix PG: primary=$zbx_primary, standby=$zbx_standby"
   zbx_args=()
   for a in $(node_names); do zbx_args+=(--node "$a"); done
-  if nssh "$CONTROL" "python3 /opt/zabbix/zabbix-check.py --control $CONTROL $(printf '%q ' "${zbx_args[@]}")"; then
+  if nssh "$ZBX_ACTIVE" "python3 /opt/zabbix/zabbix-check.py --control $ZBX_ACTIVE $(printf '%q ' "${zbx_args[@]}")"; then
     ok_c "Zabbix: ровно один active, standby, метрики и алерты в Telegram готовы"
   else
     fail_c "Zabbix HA, сбор данных или алерты недоступны"
   fi
-  for a in "$CONTROL" $STANDBY_ZBX; do
+  for a in "$ZBX_ACTIVE" $STANDBY_ZBX; do
     [ -n "$a" ] || continue
     nssh "$a" '[ -x /opt/zabbix/tg-relay.sh ] && [ -r /etc/db/secrets/zabbix-telegram.env ]' \
       && ok_c "$a: relay-скрипт и секрет алертов на месте" \

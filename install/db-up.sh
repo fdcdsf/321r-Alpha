@@ -61,7 +61,10 @@ done
 CTRL="$CONTROL"
 for row in "${APPS[@]}"; do
   app="$(app_name "$row")"; engine="$(app_engine "$row")"
-  primary="$(app_placement "$row" | awk '{print $1}')"
+  # Первичный — нода с БОЛЬШИМ запасом памяти из placement (автобалансер): именно на ней
+  # ложится основная нагрузка базы. Раньше брался «первый в списке» — на неровном железе
+  # тяжёлое уходило на самую слабую ноду (альфа-тест: load 13+ на 4 ядрах).
+  primary="$(sorted_by_ram $(app_placement "$row") | head -1)"
   dir="pg-$app"; [ "$engine" = "mongo" ] && dir="mongo-$app"
   # Секрет приложения нужен НЕ только узлам placement: сервисы (панель, бот)
   # рендерят конфиг на ВСЕХ нодах, а их может быть сколько угодно (Pangolin падал с пустым паролем на ноде вне placement).
