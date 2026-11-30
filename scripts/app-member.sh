@@ -17,7 +17,11 @@ ENGINE="$(val engine | tr -d ' ')"
 PORT="$(val port | tr -d ' ')"
 CUR="$(val placement)"
 ARB="$(val arbiter | tr -d ' ')"
-MEMBERS="$(echo "$CUR" | tr -d '[] ')"
+# Список нормализуем ПРОБЕЛАМИ: дальше по скрипту членство ищется словами
+# (awk '{print $1}', wc -w, grep -w). Реестр хранит placement через запятую —
+# без нормализации «hel1,spb1» читалось как одно имя узла и падало на пустом IP
+# (альфа-тест: scp: Connection closed).
+MEMBERS="$(echo "$CUR" | tr -d '[] ' | tr ',' ' ')"
 [ -n "$ENGINE" ] && [ -n "$PORT" ] || { echo "реестр $YAML: нужны engine и port" >&2; exit 1; }
 map_ip() { awk -v s="$1" '$1==s{print $2}' /etc/db/nodes.map; }
 NIP="$(map_ip "$NODE")"
