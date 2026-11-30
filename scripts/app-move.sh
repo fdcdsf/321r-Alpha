@@ -20,7 +20,10 @@ map_ip() { awk -v s="$1" '$1==s{print $2}' /etc/db/nodes.map; }
 
 ENGINE="$(val engine | tr -d ' ')"
 PORT="$(val port | tr -d ' ')"
-PLACEMENT="$(val placement)"
+# Список нормализуем ПРОБЕЛАМИ для проверок членства (иначе «[hel1, spb1]» —
+# это одно «слово», и поиск узла с пробелами по краям не находит его: альфа-тест,
+# «spb1 не в placement [[hel1, spb1]]»). Форма реестра собирается обратно ниже.
+PLACEMENT="$(val placement | tr -d '[] ' | tr ',' ' ')"
 ARB="$(val arbiter | tr -d ' ')"
 [ -n "$ENGINE" ] && [ -n "$PORT" ] || { echo "реестр $YAML: нужны engine и port" >&2; exit 1; }
 case "$ENGINE" in pg|mongo) ;; *) echo "неизвестный engine: $ENGINE" >&2; exit 1 ;; esac
@@ -31,8 +34,9 @@ FIP="$(map_ip "$FROM")"; TIP="$(map_ip "$TO")"
 case " $PLACEMENT " in *" $FROM "*) ;; *) echo "$FROM не в placement [$PLACEMENT]" >&2; exit 1 ;; esac
 case " $PLACEMENT " in *" $TO "*) echo "$TO уже в placement [$PLACEMENT]"; exit 0 ;; esac
 
-echo "== перенос $APP ($ENGINE): $FROM ($FIP) -> $TO ($TIP), placement $PLACEMENT =="
-NEWPLACE="$(echo "$PLACEMENT" | sed "s/$FROM/$TO/")"
+echo "== перенос $APP ($ENGINE): $FROM ($FIP) -> $TO ($TIP), placement [$PLACEMENT] =="
+# NEWPLACE — в форме реестра: [a, b, c]
+NEWPLACE="[$(echo "$PLACEMENT" | sed "s/$FROM/$TO/" | tr ' ' ',' | sed 's/,/, /g')]"
 
 run_on() { # $1 = alias, $2 = команда
   ssh -n -p 2222 -o BatchMode=yes -o StrictHostKeyChecking=accept-new "root@$(map_ip "$1")" "$2"
