@@ -21,7 +21,13 @@ for repo in /var/lib/backup-repos/*; do
   echo "== репозиторий $name =="
   restic -r "$repo" check --read-data-subset=5% >/dev/null 2>&1 || { ERRS="$ERRS $name:check"; echo "  check: FAIL"; continue; }
   echo "  check: ок"
-  restic -r "$repo" restore latest --target "$SCRATCH/$name" >/dev/null 2>&1 || { ERRS="$ERRS $name:restore"; echo "  restore: FAIL"; continue; }
+  # Ошибку печатаем целиком (хвост): молчащий «FAIL» не диагностируется — альфа-тест.
+  rout="$(restic -r "$repo" restore latest --target "$SCRATCH/$name" 2>&1)" || {
+    ERRS="$ERRS $name:restore"
+    echo "  restore: FAIL"
+    printf '%s\n' "$rout" | tail -6 | sed 's/^/    /'
+    continue
+  }
   stage="$SCRATCH/$name/var/lib/pgbackup"
   echo "  restore: ок"
 
