@@ -40,7 +40,9 @@ fi
 if [ -f /etc/amnezia/amneziawg/wg0.conf ] && [ "$(cut -d. -f1 /proc/uptime)" -gt 120 ]; then
   hs=""
   if command -v awg >/dev/null 2>&1; then
-    hs="$(awg show latest-handshakes 2>/dev/null | awk '{print $2}' | sort -n | tail -1)"
+    # «|| true» обязателен: при лежащем интерфейсе awg отвечает ненулевым кодом,
+    # а под pipefail такая замена роняет весь скрипт под set -e (вскрыто альфа-тестом).
+    hs="$( { awg show latest-handshakes 2>/dev/null || true; } | awk '{print $2}' | sort -n | tail -1)"
   fi
   stale=1
   [ -n "$hs" ] && [ "$hs" -gt 0 ] 2>/dev/null && [ $(( $(date +%s) - hs )) -lt 120 ] && stale=0

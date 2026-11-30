@@ -255,19 +255,41 @@ chain_after() { # все члены S ПОСЛЕ $1 по цепи, с завор
   return 0
 }
 
+instance_alive_remote() { # $1=alias чужого узла — его инстанс ФАКТИЧЕСКИ отвечает.
+  # «Порт открыт» ≠ «может принять власть»: стартующий стендбай (ждущий WAL)
+  # слушает порт, но отвергает соединения — и TCP-проверка считала мертвеца живым
+  # (альфа-тест: спор двух нод о чьё «место» в цепи). Спрашиваем сам инстанс.
+  local ip st pw
+  ip="$(map_ip "$1")"
+  [ -n "$ip" ] || return 1
+  case "$ENGINE" in
+    pg)
+      pw="$( { grep ^POSTGRES_PASSWORD= "/etc/db/secrets/$APP.env" 2>/dev/null || true; } | cut -d= -f2)"
+      [ -n "$pw" ] || return 1
+      st="$(docker exec -e PGPASSWORD="$pw" "pg-$APP" psql -h "$ip" -p "$PORT" -U postgres -d postgres -tAc 'SELECT pg_is_in_recovery()' 2>/dev/null || true)"
+      [ -n "$st" ] && return 0
+      ;;
+    mongo)
+      st="$(docker exec "mongod-$APP" mongosh --quiet "mongodb://$ip:$PORT/" --eval 'try{print(rs.status().myState)}catch(e){print(-1)}' 2>/dev/null || true)"
+      { [ "$st" = 1 ] || [ "$st" = 2 ]; } && return 0
+      ;;
+  esac
+  return 1
+}
+
 promoter_after() { # $1=designated $2=«мой инстанс отвечает» 0|1 → КТО должен промоутить
   # Альфа-тест: следующий по цепи выбирался вслепую — когда его инстанс лежал
   # (разбитый стендбай), а живой стендбай шёл «не по цепи», фейловер не случался
   # вовсе: промоутить был обязан мертвец. Теперь цепь обходится до первого, кто
   # ФАКТИЧЕСКИ может промоутить: себя проверяем по локальному состоянию, остальных —
-  # по открытому порту; все ноды считают одинаково и споров не бывает.
+  # опросом их инстанса; все ноды считают одинаково и споров не бывает.
   local n me="$2"
   for n in $(chain_after "$1"); do
     if [ "$n" = "$ME_ALIAS" ]; then
       [ "$me" = 1 ] && { echo "$n"; return 0; }
       continue
     fi
-    tcp_ok "$(map_ip "$n")" "$PORT" && { echo "$n"; return 0; }
+    instance_alive_remote "$n" && { echo "$n"; return 0; }
   done
   echo ""
   return 0
@@ -522,7 +544,9 @@ for REG in /etc/db/apps.d/*.yaml; do
     # Симптом: «requested WAL segment … has already been removed» — стендбай отстал
     # сильнее, чем хранит первичный, и крутится в вечном цикле переподключений.
     # Альфа-тест: так и остался «ждать возврата» вечно, пока его не пересобрали руками.
-    if [ "$rec" = t ] && [ -d "/var/lib/dbdata/pg-$APP" ] \
+    # Ворота НЕ по «rec=t»: такой стендбай вообще не отвечает («the database system
+    # is starting up») — лечим всё, что не первичный, с этим симптомом в логе.
+    if [ "$rec" != f ] && [ -d "/var/lib/dbdata/pg-$APP" ] \
       && docker logs --since 6m "pg-$APP" 2>&1 | grep -q "has already been removed"; then
       last="$(stat -c %Y "$STATE_DIR/rebuild.$APP" 2>/dev/null || echo 0)"
       if [ $(( now - last )) -ge 600 ]; then
