@@ -97,7 +97,12 @@ d_pg-failover() {
   [ -n "$ok" ] || { fact "новый первичный не появился за 180 с (опрошены все члены placement)"; return 1; }
   fact "новый первичный ($winner) за ${rv} с (норма ≤120 с)"
   [ "$rv" -le 120 ] || fact "НОРМА ПРЕВЫШЕНА: ${rv} с > 120 с"
-  pg_vip_ok "$app" && fact "запись через VIP идёт на нового первичного" || { fact "VIP не ведёт на нового первичного"; return 1; }
+  # Прокси переключает апстрим следующим тиком стража — даём ему до 90 с, а не одну
+  # попытку сразу за промоушеном (альфа-тест: 44-секундный фейловер падал на этой
+  # проверке, хотя прокси переключился через несколько секунд).
+  vipok=""; dl=$(( $(date +%s) + 90 ))
+  while [ "$(date +%s)" -lt "$dl" ]; do pg_vip_ok "$app" && { vipok=1; break; }; sleep 5; done
+  [ -n "$vipok" ] && fact "запись через VIP идёт на нового первичного" || { fact "VIP не ведёт на нового первичного за 90 с"; return 1; }
   run_on "$winner" "grep -q 'server primary $(map_ip "$winner")' /opt/db/proxy/haproxy.cfg" \
     && fact "прокси переключён на нового первичного" || fact "внимание: прокси не переключился сам (см. db-guard)"
   echo "  возвращаю жертву..."
@@ -158,19 +163,32 @@ r_mongo-failover() {
 
 # --- Панель падает (cgroup-OOM): ingress не страдает ---
 d_panel-oom() {
-  run_on "${NODES[0]}" 'docker ps --format "{{.Names}}" | grep -qx pangolin' || { echo "  pangolin не развёрнут — пропущен"; return 2; }
+  # Ищем панель по ВСЕМ нодам: инстансы панели живут не на «первой» ноде (альфа-тест:
+  # детектор смотрел на NODES[0] и объявлял «не развёрнут», хотя панель работала на
+  # control-ноде). Лежащие инстансы тоже замечаем — это отдельная беда, не «пропуск».
+  local node="" a dead=""
+  for a in "${NODES[@]}"; do
+    if run_on "$a" 'docker ps --format "{{.Names}}" | grep -qx pangolin' 2>/dev/null; then node="$a"; break; fi
+    run_on "$a" 'docker ps -a --format "{{.Names}}" | grep -qx pangolin' 2>/dev/null && dead="$a"
+  done
+  if [ -z "$node" ]; then
+    if [ -n "$dead" ]; then
+      fact "панель pangolin ЛЕЖИТ на $dead и не поднимается сама (все инстансы остановлены)"; return 1
+    fi
+    echo "  pangolin не развёрнут — пропущен"; return 2
+  fi
   local t rv dl ok=""
-  echo "  убиваю контейнер pangolin (имитация OOM)..."
+  echo "  убиваю контейнер pangolin на $node (имитация OOM)..."
   t=$(date +%s)
-  run_on "${NODES[0]}" 'docker kill pangolin >/dev/null'
+  run_on "$node" 'docker kill pangolin >/dev/null'
   dl=$(( t + 60 ))
   while [ "$(date +%s)" -lt "$dl" ]; do
-    [ "$(run_on "${NODES[0]}" "docker inspect -f '{{.State.Running}}' pangolin 2>/dev/null")" = "true" ] && { ok=1; break; }
+    [ "$(run_on "$node" "docker inspect -f '{{.State.Running}}' pangolin 2>/dev/null")" = "true" ] && { ok=1; break; }
     sleep 3
   done
   rv=$(( $(date +%s) - t ))
-  [ -n "$ok" ] || { fact "панель не поднялась сама за 60 с"; return 1; }
-  fact "панель поднялась сама за ${rv} с (норма ~5 с, допуск ≤60 с)"
+  [ -n "$ok" ] || { fact "панель на $node не поднялась сама за 60 с"; return 1; }
+  fact "панель ($node) поднялась сама за ${rv} с (норма ~5 с, допуск ≤60 с)"
 }
 
 # --- Нода ложится: стоп docker → Swarm переносит задачи ---

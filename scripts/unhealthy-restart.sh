@@ -46,11 +46,17 @@ if [ -f /etc/amnezia/amneziawg/wg0.conf ] && [ "$(cut -d. -f1 /proc/uptime)" -gt
   fi
   stale=1
   [ -n "$hs" ] && [ "$hs" -gt 0 ] 2>/dev/null && [ $(( $(date +%s) - hs )) -lt 120 ] && stale=0
-  if [ "$(systemctl is-active awg0 2>/dev/null || true)" != "active" ] || [ "$stale" = 1 ]; then
-    last="$(stat -c %Y /var/log/mesh-heal.log 2>/dev/null || echo 0)"
+  if [ "$(systemctl is-active awg0 2>/dev/null || true)" = "active" ] && [ "$stale" = 0 ]; then
+    rm -f /run/321r-mesh-heal.state   # меш здоров — ограничение на повторы снимается
+  else
+    # Ограничение действует только в ПРЕДЕЛАХ одной поломки: пока меш не ожил,
+    # повтор — не чаще раза в 3 мин. Как только ожил — следующий отказ лечим
+    # немедленно (иначе дрилл или новая беда упираются в чужую паузу: альфа-тест).
+    last="$(stat -c %Y /run/321r-mesh-heal.state 2>/dev/null || echo 0)"
     if [ $(( $(date +%s) - last )) -ge 180 ]; then
       (
         flock -n 9 || exit 0
+        touch /run/321r-mesh-heal.state
         echo "$(date -Is) mesh-heal: awg0 неактивен или рукопожатия старше 120 с (hs=${hs:-нет}) — перезапуск" >> /var/log/mesh-heal.log
         systemctl restart awg0 >/dev/null 2>&1 || true
       ) 9>/var/lock/321r-mesh-heal.lock
