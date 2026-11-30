@@ -134,7 +134,11 @@ move_mongo() {
     # Сначала дождаться догоня: вступивший SECONDARY — ещё не «догнавший», и mongo
     # честно откажет и в reconfig приоритетов, и в stepDown (альфа-тест).
     echo "-- жду, пока $TO догонит реплику (иначе mongo откажет в фейловере)..."
-    run_on "$FROM" "/usr/local/bin/mongo-rs.sh caughtup $APP $TIP:$PORT 3 600"
+    run_on "$FROM" "/usr/local/bin/mongo-rs.sh caughtup $APP $TIP:$PORT 3 600" || {
+      echo "  фейловер не удался: $TO остаётся в rs_${APP}, но вне placement." >&2
+      echo "  откат: /usr/local/bin/mongo-rs.sh remove $APP $TIP:$PORT (или повторите перенос)" >&2
+      exit 1
+    }
     run_on "$FROM" "/usr/local/bin/mongo-rs.sh prio $APP $TIP:$PORT"
     run_on "$FROM" "/usr/local/bin/mongo-rs.sh stepdown $APP"
     run_on "$TO" "/usr/local/bin/mongo-rs.sh wait $APP $TIP:$PORT PRIMARY 300"
