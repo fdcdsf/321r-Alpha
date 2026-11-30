@@ -230,9 +230,11 @@ d_mesh-down() {
   run_on "$victim" 'systemctl start awg0'
   dl=$(( $(date +%s) + 90 ))
   while [ "$(date +%s)" -lt "$dl" ]; do
-    # Свежайшее рукопожатие по всем парам (без имени интерфейса: он awg0, а не wg0;
-    # пустые/нулевые метки — «рукопожатия ещё не было», а не повод сыпать ошибками).
-    hs="$(run_on "$victim" "awg show latest-handshakes 2>/dev/null | awk '{print \$2}' | sort -n | tail -1")"
+    # Свежайшее рукопожатие по всем парам. Имя интерфейса обязательно: без него
+    # amneziawg-tools читает «latest-handshakes» как имя интерфейса и отдаёт пустоту
+    # («File name too long»); интерфейс — wg0 (awg0 — имя сервиса). Пустые/нулевые
+    # метки — «рукопожатия ещё не было», а не повод сыпать ошибками сравнения.
+    hs="$(run_on "$victim" "awg show wg0 latest-handshakes 2>/dev/null | awk '{print \$2}' | sort -n | tail -1")"
     age=""
     case "$hs" in (''|0) ;; (*) age=$(( $(date +%s) - hs )) ;; esac
     [ -n "$age" ] && [ "$age" -le 90 ] && { ok=1; break; }
