@@ -242,6 +242,37 @@ next_of() { # следующий по цепи S(X) после $1; пусто �
   return 0
 }
 
+chain_after() { # все члены S ПОСЛЕ $1 по цепи, с заворотом (без него самого)
+  local idx=-1 i=0 n j
+  for n in "${S[@]}"; do
+    [ "$n" = "$1" ] && idx=$i
+    i=$((i + 1))
+  done
+  [ "$idx" -ge 0 ] || return 0
+  for (( j = 1; j < ${#S[@]}; j++ )); do
+    echo "${S[$(((idx + j) % ${#S[@]}))]}"
+  done
+  return 0
+}
+
+promoter_after() { # $1=designated $2=«мой инстанс отвечает» 0|1 → КТО должен промоутить
+  # Альфа-тест: следующий по цепи выбирался вслепую — когда его инстанс лежал
+  # (разбитый стендбай), а живой стендбай шёл «не по цепи», фейловер не случался
+  # вовсе: промоутить был обязан мертвец. Теперь цепь обходится до первого, кто
+  # ФАКТИЧЕСКИ может промоутить: себя проверяем по локальному состоянию, остальных —
+  # по открытому порту; все ноды считают одинаково и споров не бывает.
+  local n me="$2"
+  for n in $(chain_after "$1"); do
+    if [ "$n" = "$ME_ALIAS" ]; then
+      [ "$me" = 1 ] && { echo "$n"; return 0; }
+      continue
+    fi
+    tcp_ok "$(map_ip "$n")" "$PORT" && { echo "$n"; return 0; }
+  done
+  echo ""
+  return 0
+}
+
 watch_instance() { # $1=app $2=состояние (пусто = мой инстанс не отвечает) $3=контейнер.
   # Один сигнал при падении, один при возврате — без спама на каждом тике.
   # Зачем: ручной docker stop / сбой оставляли инстанс лежать МОЛЧА (все ветки тика
@@ -487,9 +518,27 @@ for REG in /etc/db/apps.d/*.yaml; do
     rec="$(pg_recovery_cached "$APP")"
     [ -d "/var/lib/dbdata/pg-$APP" ] && watch_instance "$APP" "$rec" "pg-$APP"
 
-    # --- назначение: объявлен мёртвым, я — следующий по цепи ---
+    # --- самоисцеление стендбая: он не догонит никогда (WAL уже удалён) ---
+    # Симптом: «requested WAL segment … has already been removed» — стендбай отстал
+    # сильнее, чем хранит первичный, и крутится в вечном цикле переподключений.
+    # Альфа-тест: так и остался «ждать возврата» вечно, пока его не пересобрали руками.
+    if [ "$rec" = t ] && [ -d "/var/lib/dbdata/pg-$APP" ] \
+      && docker logs --since 6m "pg-$APP" 2>&1 | grep -q "has already been removed"; then
+      last="$(stat -c %Y "$STATE_DIR/rebuild.$APP" 2>/dev/null || echo 0)"
+      if [ $(( now - last )) -ge 600 ]; then
+        touch "$STATE_DIR/rebuild.$APP"
+        log "$APP: стендбай $ME_ALIAS не догонит (WAL уже удалён на первичном) — пересборка pg-rebuild-standby.sh"
+        if /usr/local/bin/pg-rebuild-standby.sh "$APP" >> /var/log/pg-rebuild.log 2>&1; then
+          log "$APP: стендбай $ME_ALIAS пересобран и снова в репликации"
+        else
+          log "$APP: пересборка стендбая не удалась — см. /var/log/pg-rebuild.log"
+        fi
+      fi
+    fi
+
+    # --- назначение: объявлен мёртвым, я — первый по цепи, кто МОЖЕТ промоутить ---
     if [ "$DEAD_DECLARED" = 1 ]; then
-      nxt="$(next_of "$designated")"
+      nxt="$(promoter_after "$designated" "$([ -n "$rec" ] && echo 1 || echo 0)")"
       if [ -n "$nxt" ] && [ "$nxt" = "$ME_ALIAS" ] && [ "$inS" = 1 ]; then
         if [ "$rec" = t ]; then
           if promote_pg "$APP"; then
@@ -563,9 +612,9 @@ for REG in /etc/db/apps.d/*.yaml; do
     D_HOST=""; [ -n "$D_IP" ] && D_HOST="$D_IP:$PORT"
     MY_HOST="$ME_IP:$PORT"
 
-    # --- назначение: объявлен мёртвым, я — следующий по цепи → заявляю метку ---
+    # --- назначение: объявлен мёртвым, я — первый по цепи, кто МОЖЕТ взять метку ---
     if [ "$DEAD_DECLARED" = 1 ]; then
-      nxt="$(next_of "$designated")"
+      nxt="$(promoter_after "$designated" "$([ "$mst" = 1 ] || [ "$mst" = 2 ] && echo 1 || echo 0)")"
       if [ -n "$nxt" ] && [ "$nxt" = "$ME_ALIAS" ] && [ "$inS" = 1 ]; then
         if [ "$mst" = 1 ] || [ "$mst" = 2 ]; then
           if claim "$APP" "$ME_ALIAS"; then
