@@ -284,14 +284,17 @@ do_remove() {
   ok "nodes.map: строка $name удалена везде"
 
   say "== 3/4 Swarm =="
-  # Менеджера нельзя удалить без понижения — иначе «must be demoted to worker
-  # before removal». И после demote rm не всегда проходит сразу — ждём и повторяем.
+  # Менеджера нельзя удалить без понижения; а ЖИВОЙ узел нельзя удалить со стороны
+  # менеджера вовсе («is not down and can't be removed») — сначала он выходит сам.
+  # Оба правила вылезли в альфа-тесте снятия.
+  ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=8 "root@$(node_ip_of "$name" 2>/dev/null || node_mesh "$name")" \
+    'docker swarm leave --force >/dev/null 2>&1' 2>/dev/null || true
   docker node update --availability drain "$name" 2>/dev/null || true
   docker node demote "$name" 2>/dev/null || true
   ok_sw=""
-  for i in 1 2 3 4 5; do
+  for i in 1 2 3 4 5 6; do
     docker node rm "$name" >/dev/null 2>&1 && { ok_sw=1; break; }
-    sleep 3
+    sleep 5
   done
   if [ -n "$ok_sw" ]; then
     ok "Swarm: $name удалён (сервер не тронут)"
