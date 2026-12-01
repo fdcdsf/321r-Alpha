@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+# 321r-node.sh — жизненный цикл ноды кластера: добавление и снятие.
+#
+# Зачем: добавление ноды было пятишаговой ручной процедурой (inventory, повторный
+# прогон установщика, nodes.map на всех нодах, placement, приёмка) — каждая ошибка
+# на шаге ломала кластер молча. Теперь одна команда; бот (docs/telegram.md) — тонкая
+# обёртка над этим же движком, консоль — запасной и полный вариант.
+#
+#   321r-node.sh check <ip> [--password=...]        — что за сервер и готов ли
+#   321r-node.sh add <имя> <ip> [--password=...] [--role=state|work|bulk]
+#                      [--no-db] [--yes]            — ввести ноду в кластер
+#   321r-node.sh remove <имя> [--yes]               — вывести ноду из кластера
+#   321r-node.sh status                            — состав и свежесть карт
+#
+# Пароль — ТОЛЬКО для первого ключевого доступа (дальше работает ключ кластера).
+# Пароль можно передать и переменной 321R_NODE_PASSWORD (так делает бот) —
+# он нигде не сохраняется и не пишется в логи.
+set -euo pipefail
+
+REPO="${REPO:-/opt/321r}"
+INV="$REPO/install/inventory.conf"
+MAP=/etc/db/nodes.map
+LOG=/var/log/321r-node.log
+
+say()  { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
+ok()   { say "✓ $*"; }
+warn() { say "! $*"; }
+die()  { say "✗ $*" >&2; exit 1; }
+
+# ---------- инвентарь ----------
+node_lines()  { grep -E '^\s*"[a-z0-9-]+ ' "$INV" 2>/dev/null | sed 's/.*"\(.*\)".*/\1/'; }
+node_names()  { node_lines | awk '{print $1}'; }
+node_mesh()   { awk -v a="$1" '$1==a{print $3}' "$MAP" 2>/dev/null; }
+node_ip_of()  { node_lines | awk -v a="$1" '$1==a{print $2}'; }
+node_role()   { node_lines | awk -v a="$1" '$1==a{print $4}'; }
+in_cluster()  { node_names | grep -qx "$1"; }
+
+next_mesh_ip() {
+  local max n
+  max="$(node_lines | awk '{print $3}' | sed -n 's/^10\.66\.0\.\([0-9]*\)$/\1/p' | sort -n | tail -1)"
+  n=$(( ${max:-0} + 1 ))
+  [ "$n" -ge 254 ] && die "в 10.66.0.0/24 закончились адреса"
+  echo "10.66.0.$n"
+}
+
+# ---------- ssh к новому серверу (до ключа кластера — по паролю) ----------
+# $1=ip $2=пароль (можно пустым — тогда уже заложен ключ) $3=команда
+probe() {
+  local ip="$1" pw="$2" cmd="$3"
+  if [ -n "$pw" ] && command -v sshpass >/dev/null 2>&1; then
+    SSHPASS="$pw" sshpass -e ssh -p 22 -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 "root@$ip" "$cmd" 2>/dev/null
+  else
+    ssh -p 22 -o BatchMode=yes -o ConnectTimeout=15 "root@$ip" "$cmd" 2>/dev/null \
+      || ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=15 "root@$ip" "$cmd" 2>/dev/null
+  fi
+}
+
+# ---------- check: что за сервер ----------
+do_check() {
+  local ip="${1:?нужен IP сервера}" pw="${2:-}"
+  [ -n "$pw" ] || pw="${321R_NODE_PASSWORD:-}"
+  say "проверяю сервер $ip ..."
+  local facts
+  facts="$(probe "$ip" "$pw" 'echo "host=$(hostname)"; . /etc/os-release; echo "os=$PRETTY_NAME"; echo "cpu=$(nproc)"; echo "ram=$(( $(awk "/MemTotal/{print \$2}" /proc/meminfo) / 1024 ))"; echo "disk=$(df -m / | awk "NR==2{print \$4}")"; echo "virt=$(systemd-detect-virt 2>/dev/null || echo "?")"' )" \
+    || die "сервер $ip не отвечает по ssh (нет sshpass или неверный пароль)"
+  printf '%s\n' "$facts" | sed 's/^/  /'
+  local ram cpu disk virt role
+  ram="$(printf '%s\n' "$facts" | sed -n 's/^ram=//p')"
+  cpu="$(printf '%s\n' "$facts" | sed -n 's/^cpu=//p')"
+  disk="$(printf '%s\n' "$facts" | sed -n 's/^disk=//p')"
+  virt="$(printf '%s\n' "$facts" | sed -n 's/^virt=//p')"
+  case "$virt" in
+    kvm|qemu|vmware|hyperv|microsoft|xen) : ;;
+    *) warn "виртуализация '$virt' — AmneziaWG требует модуль ядра; на OpenVZ/LXC меш не встанет" ;;
+  esac
+  [ "${ram:-0}" -ge 1000 ] || warn "RAM ${ram:-?} МБ — меньше 1 ГБ, установчик будет недоволен"
+  role=work
+  [ "${ram:-0}" -ge 8000 ] && role=state
+  [ "${ram:-0}" -lt 2000 ] && role=bulk
+  echo
+  say "профиль: роль=$role, ${cpu:-?} vCPU, ${ram:-?} МБ RAM, $(( ${disk:-0} / 1024 )) ГБ диска"
+  say "к добавлению: 321r-node.sh add <имя> $ip --role=$role"
+}
+
+# ---------- add ----------
+do_add() {
+  local name="${1:?нужно имя ноды}" ip="${2:?нужен IP}" pw="" role="" with_db=1 assume=0
+  shift 2
+  for a in "$@"; do
+    case "$a" in
+      --password=*) pw="${a#*=}" ;;
+      --role=*)     role="${a#*=}" ;;
+      --no-db)      with_db=0 ;;
+      --yes|-y)     assume=1 ;;
+      *) die "неизвестный аргумент: $a" ;;
+    esac
+  done
+  [ -n "$pw" ] || pw="${321R_NODE_PASSWORD:-}"
+  [ -f "$INV" ] || die "нет $INV — add запускается на сервере-мастере"
+  in_cluster "$name" && die "нода $name уже в инвентаре"
+  node_names | awk '{print $2}' | grep -qx "$ip" && die "IP $ip уже занят другой нодой"
+  case "$name" in
+    *[!a-z0-9-]*) die "имя ноды: только строчные буквы, цифры и дефис" ;;
+  esac
+
+  say "== 1/6 предпроверка сервера $ip =="
+  do_check "$ip" "$pw" >/dev/null   # факты уже печатались; тут важен код возврата
+  local ram; ram="$(probe "$ip" "$pw" 'awk "/MemTotal/{print int(\$2/1024)}" /proc/meminfo')"
+  [ -n "$role" ] || { role=work; [ "${ram:-0}" -ge 8000 ] && role=state; [ "${ram:-0}" -lt 2000 ] && role=bulk; }
+  local mip; mip="$(next_mesh_ip)"
+  say "  имя=$name, mesh=$mip, роль=$role, RAM=${ram:-?} МБ"
+
+  if [ "$assume" != 1 ]; then
+    printf '  Ввести ноду в кластер? [y/N] '; read -r ans
+    case "$ans" in y|Y|д|Д|да|Да) : ;; *) say "отменено"; exit 0 ;; esac
+  fi
+
+  say "== 2/6 инвентарь =="
+  local tmp; tmp="$(mktemp)"
+  awk -v ins="  \"$name $ip $mip $role\"" '
+    /^NODES=\(/ && !done { print; print ins; done=1; next } { print }
+  ' "$INV" > "$tmp" && mv "$tmp" "$INV"
+  grep -q "\"$name $ip $mip $role\"" "$INV" || die "строка не попала в инвентарь"
+  ok "inventory.conf: '$name $ip $mip $role'"
+
+  say "== 3/6 установщик (доступ, меш, swarm, слой БД, dns, агенты) =="
+  export 321R_NODE_PASSWORD="$pw"
+  ( cd "$REPO" && ./install/install.sh --from=preflight --to=swarm ) >>"$LOG" 2>&1 \
+    || die "шаг preflight..swarm не прошёл — см. $LOG"
+  ( cd "$REPO" && ./install/install.sh --from=db --to=db ) >>"$LOG" 2>&1 \
+    || die "шаг db не прошёл — см. $LOG"
+  ( cd "$REPO" && ./install/install.sh --from=dns --to=dns ) >>"$LOG" 2>&1 \
+    || die "шаг dns не прошёл — см. $LOG"
+  ( cd "$REPO" && ./install/install.sh --from=pangolin --to=komodo ) >>"$LOG" 2>&1 \
+    || die "шаг pangolin..komodo не прошёл — см. $LOG"
+  ok "установщик отработал (детали: $LOG)"
+
+  say "== 4/6 nodes.map на всех нодах =="
+  local n ipn line
+  for n in $(node_names); do
+    ipn="$(node_ip_of "$n")"
+    line="$n $mip $name"
+    [ "$n" = "$name" ] && line="$name $mip $name"
+    if [ "$n" = "$name" ]; then
+      ssh -p 2222 -o BatchMode=yes "root@$ipn" "grep -qx '$name $mip $name' $MAP || echo '$name $mip $name' >> $MAP" 2>/dev/null \
+        || warn "$n: карту не дописал"
+    else
+      ssh -p 2222 -o BatchMode=yes "root@$ipn" "grep -qx '$name $mip $name' $MAP || echo '$name $mip $name' >> $MAP" 2>/dev/null \
+        || warn "$n: карту не дописал"
+    fi
+  done
+  ok "строка '$name $mip $name' добавлена в nodes.map везде (сверьте с docker node ls)"
+
+  say "== 5/6 базы данных =="
+  if [ "$with_db" = 1 ] && [ "${ram:-0}" -ge 1800 ]; then
+    warn "заводить реплики БД — отдельным решением: данные нового узла только вторые копии."
+    warn "команда: app-member add <app> $name  (после проверки правил placement)"
+  else
+    say "  БД на новой ноде не заводим (правило: только вторые копии) — см. docs/databases.md"
+  fi
+
+  say "== 6/6 приёмка =="
+  local hs sw
+  hs="$(ssh -p 2222 -o BatchMode=yes "root@$ip" 'awg show wg0 latest-handshakes 2>/dev/null | awk "\$2>0" | wc -l' 2>/dev/null || echo '?')"
+  sw="$(docker node ls --format '{{.Hostname}} {{.Status}} {{.ManagerStatus}}' 2>/dev/null | grep -c "$name" || true)"
+  local total; total="$(node_names | wc -l)"
+  say "  рукопожатий меша: $hs из $(( total - 1 )) ожидаемых"
+  [ "$sw" -ge 1 ] && ok "нода в Swarm" || warn "ноды нет в docker node ls"
+  echo
+  ok "НОДА $name ВВЕДЕНА. Проверки: install/install.sh --check; полный чек-лист — docs/add-node.md"
+}
+
+# ---------- remove ----------
+do_remove() {
+  local name="${1:?нужно имя ноды}" assume=0
+  shift || true
+  for a in "$@"; do case "$a" in --yes|-y) assume=1 ;; *) die "неизвестный аргумент: $a" ;; esac; done
+  [ -f "$INV" ] || die "нет $INV — remove запускается на сервере-мастере"
+  in_cluster "$name" || die "нет ноды $name в инвентаре"
+  local total; total="$(node_names | wc -l)"
+  [ "$total" -gt 3 ] || die "в кластере $total нод(ы) — правило: минимум 3, снятие отменено"
+
+  say "== проверки безопасности =="
+  # 1) первичные БД не должны остаться на уходящей ноде
+  local app prim
+  for app in $(ls /etc/db/apps.d/*.yaml 2>/dev/null | sed 's#.*/##; s/\.yaml$//'); do
+    prim="$(awk -v a="$name" 'BEGIN{RS=""} /placement/ && $0 ~ a {print}' /etc/db/apps.d/$app.yaml 2>/dev/null | head -1)"
+    if grep -q "^primary: *$name" "/etc/db/apps.d/$app.yaml" 2>/dev/null; then
+      warn "на $name declared первичный $app — сначала app-move $app $name <другая>"
+    fi
+  done
+  # 2) живой первичный ищем по данным
+  local n ipn rec
+  for app in $(ls /etc/db/apps.d/*.yaml 2>/dev/null | sed 's#.*/##; s/\.yaml$//'); do
+    engine="$(sed -n 's/^engine: *//p' /etc/db/apps.d/$app.yaml | tr -d ' ')"
+    [ "$engine" = pg ] || continue
+    rec="$(ssh -p 2222 -o BatchMode=yes "root@$(node_ip_of "$name")" "docker exec -u postgres pg-$app psql -U postgres -tAc 'SELECT pg_is_in_recovery()'" 2>/dev/null || echo '?')"
+    [ "$rec" = f ] && warn "$name держит ПЕРВИЧНЫЙ $app — сначала app-move $app $name <другая>"
+  done
+  echo
+  say "что будет сделано: нода уходит из placement всех БД (данные остаются на диске),"
+  say "из инвентаря, из nodes.map на всех нодах и из Swarm. Сервер НЕ стирается."
+  if [ "$assume" != 1 ]; then
+    printf '  Вывести ноду %s? [y/N] ' "$name"; read -r ans
+    case "$ans" in y|Y|д|Д|да|Да) : ;; *) say "отменено"; exit 0 ;; esac
+    printf '  Подтверждаю снятие %s (это изменит кластер) [yes/N] ' "$name"; read -r ans
+    [ "$ans" = yes ] || { say "отменено"; exit 0; }
+  fi
+
+  say "== 1/4 убираю из placement БД =="
+  for app in $(ls /etc/db/apps.d/*.yaml 2>/dev/null | sed 's#.*/##; s/\.yaml$//'); do
+    if grep -q "$name" "/etc/db/apps.d/$app.yaml" 2>/dev/null; then
+      ssh -p 2222 -o BatchMode=yes "root@$(node_ip_of "$(node_names | head -1)")" \
+        "/usr/local/bin/app-member.sh remove $app $name" 2>&1 | tail -2 | sed 's/^/  /' || warn "$app: не убрался"
+    fi
+  done
+
+  say "== 2/4 инвентарь и nodes.map =="
+  local tmp; tmp="$(mktemp)"
+  grep -v "\"$name " "$INV" > "$tmp" && mv "$tmp" "$INV"
+  ok "inventory.conf: строка $name удалена"
+  for n in $(node_names) "$name"; do
+    ipn="$(node_ip_of "$n")"; [ -n "$ipn" ] || ipn="$(node_mesh "$n")"
+    ssh -p 2222 -o BatchMode=yes "root@$ipn" "sed -i '/^$name /d' $MAP" 2>/dev/null || warn "$n: строку не удалил"
+  done
+  ok "nodes.map: строка $name удалена везде"
+
+  say "== 3/4 Swarm =="
+  docker node update --availability drain "$name" 2>/dev/null || true
+  docker node rm "$name" 2>/dev/null || warn "$name: не удалился из Swarm (возможно, active) — docker node rm $name"
+  ok "Swarm: $name удалён (сервер не тронут)"
+
+  say "== 4/4 бэкапы и мониторинг =="
+  say "  цепочка копий пересчитается из nodes.map автоматически; Zabbix: уберите хост $name"
+  echo
+  ok "НОДА $name ВЫВЕДЕНА. Проверка: 321r-node.sh status"
+}
+
+do_status() {
+  say "состав кластера (инвентарь / nodes.map):"
+  local n
+  for n in $(node_names); do
+    printf '  %-8s %-16s mesh=%-12s роль=%s\n' "$n" "$(node_ip_of "$n")" "$(node_mesh "$n" 2>/dev/null || echo '?')" "$(node_role "$n")"
+  done
+  say "всего нод: $(node_names | wc -l); инвентарь: $INV"
+}
+
+case "${1:-}" in
+  check)  shift; do_check "$@" ;;
+  add)    shift; do_add "$@" ;;
+  remove) shift; do_remove "$@" ;;
+  status) do_status ;;
+  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

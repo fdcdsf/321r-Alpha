@@ -176,7 +176,13 @@ ensure_access() {
     [ "${NPORT[$a]:-0}" != 0 ] && { ok "$a: доступ ключом уже есть"; continue; }
     ip="$(node_ip "$a")"
     command -v sshpass >/dev/null 2>&1 || fail "нет доступа к $ip, а sshpass для входа по паролю не установлен (apt-get install sshpass)"
-    read -rsp "  Пароль root@$ip (Enter = пропустить): " pw; echo
+    # Автоматизация (321r-node.sh / бот): пароль одной переменной, без интерактива.
+    # Переменная живёт только на время вызова и нигде не сохраняется.
+    if [ -n "${321R_NODE_PASSWORD:-}" ]; then
+      pw="$321R_NODE_PASSWORD"
+    else
+      read -rsp "  Пароль root@$ip (Enter = пропустить): " pw; echo
+    fi
     [ -n "$pw" ] || fail "без пароля доступ к $ip не получить"
     sshpass -p "$pw" ssh -p 22 -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 "root@$ip" \
       'mkdir -p /root/.ssh && chmod 700 /root/.ssh
