@@ -29,9 +29,15 @@ peers() { # все ноды, кроме меня: "alias ip"
 
 cmd="${1:-}"; shift || true
 
+# Без карты нод соседей не узнать — говорим прямо, а не сыплем awk-фаталами.
+need_map() {
+  [ -s "$MAP" ] || { say "✗ нет $MAP — не знаю соседей (карту создаёт шаг db или add)"; exit 1; }
+}
+
 case "$cmd" in
 
   donors)
+    need_map
     say "кто чем богат (по мешу):"
     for a in $(peers | awk '{print $1}'); do
       ip="$(peers | awk -v x="$a" '$1==x{print $2}')"
@@ -42,6 +48,7 @@ case "$cmd" in
 
   pkg)
     [ $# -ge 1 ] || { say "нужно имя пакета"; exit 1; }
+    need_map
     say "пакеты [$*] — ищу донора среди соседей (это нормальный путь)"
     donor="" dip=""
     for a in $(peers | awk '{print $1}'); do
@@ -71,6 +78,7 @@ case "$cmd" in
 
   image)
     [ $# -ge 1 ] || { say "нужно имя образа"; exit 1; }
+    need_map
     img="$1"
     docker image inspect "$img" >/dev/null 2>&1 && { say "образ $img уже есть"; exit 0; }
     say "образ $img — ищу донора среди соседей (это нормальный путь)"

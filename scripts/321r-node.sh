@@ -147,12 +147,17 @@ do_add() {
   fi
 
   say "== 3/6 установщик (доступ, меш, swarm, слой БД, dns, агенты) =="
-  # Инструменты — ДО установки: шаг меша уже может звать peer-fetch, а base раздаёт
-  # скрипты позже и из своей копии. Кладём напрямую, чтобы ничего не ждало другого.
-  say "  доставляю peer-fetch на ноду (нужен шагу меша)..."
+  # Инструменты и КАРТА нод — ДО установки: шаг меша зовёт peer-fetch, а тот ищет
+  # соседей по /etc/db/nodes.map, которую иначе создаст только шаг db (позже меша) —
+  # получалась петля «инструмент есть, а соседей он не знает» (альфа-тест).
+  say "  доставляю peer-fetch и nodes.map на ноду (нужны шагу меша)..."
+  mapbody="$(node_lines | awk '{print $1" "$3" "$1}')"
   { cat "$REPO/scripts/peer-fetch.sh"; } | probe "$ip" "$pw" \
       'cat > /usr/local/bin/peer-fetch.sh && chmod 755 /usr/local/bin/peer-fetch.sh' 2>/dev/null \
-    && ok "peer-fetch на месте" || warn "peer-fetch не доставился — шаг меша может попросить его сам"
+    && ok "peer-fetch на месте" || warn "peer-fetch не доставился"
+  printf '%s\n' "$mapbody" | probe "$ip" "$pw" \
+      'grep -q "'"$name"' " /etc/db/nodes.map 2>/dev/null || { mkdir -p /etc/db; cat >> /etc/db/nodes.map; }' 2>/dev/null \
+    && ok "nodes.map доставлена ($(printf '%s\n' "$mapbody" | wc -l) строк)" || warn "nodes.map не доставилась"
   export R321_NODE_PASSWORD="$pw"
   ( cd "$REPO" && ./install/install.sh --from=preflight --to=swarm ) >>"$LOG" 2>&1 \
     || die "шаг preflight..swarm не прошёл — см. $LOG"
