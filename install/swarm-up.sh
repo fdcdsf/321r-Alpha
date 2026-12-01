@@ -16,14 +16,30 @@ fi
 TOKEN="$(nssh "$FIRST" 'docker swarm join-token -q manager')"
 
 # 2) join остальных (менеджерами)
+# Готовность судим ПО МЕНЕДЖЕРУ, а не по мнению самой ноды: локально docker может
+# считать себя «в рое», пока менеджеры видят его Down (альфа-тест: рассинхрон raft
+# на ноде с 1 ГБ — «уже в swarm» скрывало нерабочее членство). Такое членство
+# пересоздаётся: leave --force + чистый join + ожидание Ready.
 for a in $(node_names); do
   [ "$a" = "$FIRST" ] && continue
-  if [ "$(nssh "$a" 'docker info --format "{{.Swarm.LocalNodeState}}"')" != "active" ]; then
-    nssh "$a" "docker swarm join --token $TOKEN $(node_mesh "$FIRST"):2377" >/dev/null
-    ok "$a: вступил в swarm"
-  else
-    ok "$a: уже в swarm"
+  mgr_state="$(nssh "$FIRST" "docker node ls --format '{{.Hostname}} {{.Status}}' | awk -v x=\"$a\" '\$1==x{print \$2}' | tail -1")"
+  if [ "$mgr_state" = "Ready" ]; then
+    ok "$a: уже в swarm (Ready по менеджеру)"
+    continue
   fi
+  if [ -n "$mgr_state" ]; then
+    warn "$a: менеджер видит «$mgr_state» — пересоздаю членство (leave --force + join)"
+    nssh "$a" 'docker swarm leave --force >/dev/null 2>&1 || true'
+    nssh "$FIRST" "docker node ls --format '{{.ID}} {{.Hostname}} {{.Status}}' | awk -v x=\"$a\" '\$2==x && \$3!=\"Ready\"{print \$1}' | while read -r id; do docker node rm -f \"\$id\" >/dev/null 2>&1; done" || true
+  fi
+  nssh "$a" "docker swarm join --token $TOKEN $(node_mesh "$FIRST"):2377" >/dev/null 2>&1 || true
+  ok_r=""
+  for i in $(seq 1 12); do
+    st="$(nssh "$FIRST" "docker node ls --format '{{.Hostname}} {{.Status}}' | awk -v x=\"$a\" '\$1==x{print \$2}' | tail -1")"
+    [ "$st" = "Ready" ] && { ok_r=1; break; }
+    sleep 5
+  done
+  if [ -n "$ok_r" ]; then ok "$a: вступил в swarm (Ready)"; else fail "$a: не стал Ready за 60 с — смотрите docker node ls"; fi
 done
 
 # 3) все — менеджеры (воркеры не берём: db-guard на воркере не работает)
