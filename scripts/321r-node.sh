@@ -108,9 +108,12 @@ do_add() {
   [ -n "$pw" ] || pw="${R321_NODE_PASSWORD:-}"
   [ -f "$INV" ] || die "нет $INV — add запускается на сервере-мастере"
   if in_cluster "$name"; then
-    # Возобновление: нода уже в инвентаре (прерванный ввод) — продолжаем без строки.
-    if grep -q "^$name " "$MAP" 2>/dev/null; then
-      die "нода $name уже полностью добавлена (есть в inventory и nodes.map)"
+    # «Готовность» — НЕ строка в карте (карта пишется заранее, ещё до установки):
+    # настоящие признаки — членство в Swarm и живой туннель. Иначе прерванный ввод
+    # объявляется завершённым (альфа-тест).
+    if docker node ls --format '{{.Hostname}}' 2>/dev/null | grep -qx "$name" \
+       && ssh -p 2222 -o BatchMode=yes "root@$ip" 'systemctl is-active awg0 >/dev/null 2>&1' 2>/dev/null; then
+      die "нода $name уже полностью добавлена (в Swarm и меш поднят)"
     fi
     warn "нода $name уже в инвентаре — возобновляю ввод с шага установщика"
   fi
