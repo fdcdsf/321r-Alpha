@@ -75,6 +75,13 @@ do_check() {
     kvm|qemu|vmware|hyperv|microsoft|xen) : ;;
     *) warn "виртуализация '$virt' — AmneziaWG требует модуль ядра; на OpenVZ/LXC меш не встанет" ;;
   esac
+  # ОС: продукт рассчитан на Debian/Ubuntu; другие дистрибутивы — только с проверкой
+  # вручную (пакеты, DKMS, имена служб в шагах установки).
+  os="$(printf '%s\n' "$facts" | sed -n 's/^os=//p')"
+  case "${os,,}" in
+    *debian*|*ubuntu*) : ;;
+    *) warn "ОС '$os' вне списка проверенных (Debian/Ubuntu) — шаги установки могут не подойти" ;;
+  esac
   [ "${ram:-0}" -ge 1000 ] || warn "RAM ${ram:-?} МБ — меньше 1 ГБ, установчик будет недоволен"
   [ "${disk:-0}" -ge 10240 ] || warn "свободно $(( ${disk:-0} / 1024 )) ГБ диска — меньше 10 ГБ, образы Docker могут не поместиться"
   role=work

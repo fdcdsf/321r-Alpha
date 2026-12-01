@@ -59,18 +59,29 @@ case "$cmd" in
     [ $# -ge 1 ] || { say "нужно имя пакета"; exit 1; }
     need_map
     say "пакеты [$*] — ищу донора среди соседей (это нормальный путь)"
-    donor="" dip=""
-    for a in $(peers | awk '{print $1}'); do
-      mip="$(peers | awk -v x="$a" '$1==x{print $2}')"
-      pip="$(peers | awk -v x="$a" '$1==x{print $3}')"
-      ip="$(reachable "$mip" "$pip")"
-      [ -n "$ip" ] || continue
-      if ssh -p 2222 -o BatchMode=yes "root@$ip" \
-           "dpkg -s $1 2>/dev/null | grep -q 'Status: install ok installed'"; then
-        donor="$a"; dip="$ip"; break
-      fi
+    # Донора ищем СНАЧАЛА среди той же ОС: .deb с Ubuntu на Debian (и наоборот) —
+    # это разные сборки, даже если пакет называется так же. В кластере смесь
+    # дистрибутивов — штатное дело, поэтому правило, а не пожелание.
+    my_id="$(. /etc/os-release; echo "$ID $VERSION_CODENAME")"
+    donor="" dip="" dpas=""
+    for pass in same any; do
+      for a in $(peers | awk '{print $1}'); do
+        mip="$(peers | awk -v x="$a" '$1==x{print $2}')"
+        pip="$(peers | awk -v x="$a" '$1==x{print $3}')"
+        ip="$(reachable "$mip" "$pip")"
+        [ -n "$ip" ] || continue
+        pid="$(ssh -p 2222 -o BatchMode=yes "root@$ip" '. /etc/os-release; echo "$ID $VERSION_CODENAME"' 2>/dev/null || true)"
+        if [ "$pass" = same ] && [ "$pid" != "$my_id" ]; then continue; fi
+        if ssh -p 2222 -o BatchMode=yes "root@$ip" \
+             "dpkg -s $1 2>/dev/null | grep -q 'Status: install ok installed'"; then
+          donor="$a"; dip="$ip"; dpas="$pass"; pid_seen="$pid"; break 2
+        fi
+      done
     done
     [ -n "$donor" ] || { say "✗ среди соседей нет ноды с пакетом $1 — ставьте из интернета"; exit 1; }
+    if [ "$dpas" = any ]; then
+      say "! донор $donor с другой ОС ($pid_seen ≠ $my_id) — .deb может не подойти; лучше донор той же системы"
+    fi
     say "донор: $donor ($dip) — переношу .deb по мешу"
     ssh -p 2222 -o BatchMode=yes "root@$dip" \
       "command -v dpkg-repack >/dev/null || apt-get install -y -qq dpkg-repack >/dev/null 2>&1
