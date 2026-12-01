@@ -103,11 +103,16 @@ for row in "${APPS[@]}"; do
 done
 
 # 5) db-guard на всех нодах (тик 10 с, кворум, фенсинг, аварийный режим)
+#    + прокси-блоки ВСЕХ приложений на ВСЕХ нодах: новая нода иначе не слушает
+#    VIP по чужим приложениям — панель получает ECONNREFUSED (альфа-тест: den1).
 for a in $(node_names); do
+  for row in "${APPS[@]}"; do
+    nssh "$a" "/usr/local/bin/db-proxy-sync.sh $(app_name "$row") >/dev/null 2>&1" || true
+  done
   nssh "$a" 'systemctl daemon-reload
     systemctl enable --now db-guard.timer >/dev/null 2>&1
     systemctl start db-guard.service >/dev/null 2>&1 || true'
-  ok "$a: db-guard включён"
+  ok "$a: db-guard и прокси-блоки включены"
 done
 
 # 6) сверка: VIP отвечает по каждому приложению
