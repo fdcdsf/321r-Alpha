@@ -50,5 +50,18 @@ for n in $(awk '{print $1}' "$MAP"); do
   fi
 done
 
+# Бот (tgbot.py) — python-код: раздаём и перезапускаем ТАМ, ГДЕ ОН ЖИВЁТ (control).
+# Иначе новые правки лежат файлом, а бот работает со старыми (альфа-тест).
+say "== перезапуск бота (где он активен) =="
+for n in $(awk '{print $1}' "$MAP"); do
+  ip="$(awk -v a="$n" '$1==a{print $2}' "$MAP")"
+  if scp -P 2222 -o BatchMode=yes -o ConnectTimeout=10 "$DST"/scripts/*.py "root@$ip:/usr/local/bin/" 2>/dev/null; then
+    st="$(ssh -p 2222 -o BatchMode=yes "root@$ip" 'systemctl is-active tgbot.service 2>/dev/null' 2>/dev/null || true)"
+    if [ "$st" = "active" ]; then
+      ssh -p 2222 -o BatchMode=yes "root@$ip" 'systemctl restart tgbot.service' 2>/dev/null && say "  $n: бот перезапущен ✓"
+    fi
+  fi
+done
+
 echo
 [ "$ok" = 1 ] && say "ПРОДУКТ ОБНОВЛЁН на мастере и всех нодах" || say "обновлено с замечаниями — смотрите вывод выше"
