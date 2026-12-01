@@ -37,31 +37,13 @@ for a in $(node_names); do
       export DEBIAN_FRONTEND=noninteractive
       apt_retry $APTQ update -qq
       apt_retry $APTQ install -y -qq amneziawg >/dev/null
-      # PPA может быть недоступен из сети конкретного дата-центра (альфа-тест: den1
-      # не достучался до ppa.launchpadcontent.net ни по IPv4, ни по IPv6, хотя весь
-      # остальной интернет работал). Тогда забираем пакеты с ДОНОРСКОЙ ноды по мешу —
-      # тот же приём, что и для docker-образов: продукт не зависит от одного зеркала.
+      # PPA может быть недоступен из сети конкретного дата-центра — в РФ это штат,
+      # а не авария (альфа-тест: den1 не достучался до ppa.launchpadcontent.net ни по
+      # IPv4, ни по IPv6). Поэтому нормальный путь такой: берём пакеты у СОСЕДЕЙ по
+      # мешу через peer-fetch.sh (см. docs/troubleshooting.md — «обмен с соседями»).
       if ! modprobe amneziawg 2>/dev/null; then
-        echo "  PPA не помог — ищу донора с amneziawg и забираю пакеты по мешу"
-        donor=""
-        for d in $(awk '{print $1}' /etc/db/nodes.map 2>/dev/null); do
-          [ "$d" = "$a" ] && continue
-          dip="$(awk -v x="$d" '$1==x{print $2}' /etc/db/nodes.map)"
-          if ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=8 "root@$dip" \
-               "lsmod | grep -q '^amneziawg' || modprobe -n amneziawg 2>/dev/null"; then
-            donor="$dip"; break
-          fi
-        done
-        [ -n "$donor" ] || { echo "  донора с amneziawg нет — чините доступ к PPA вручную"; exit 1; }
-        ssh -p 2222 -o BatchMode=yes "root@$donor" \
-          "command -v dpkg-repack >/dev/null || apt-get install -y -qq dpkg-repack >/dev/null 2>&1
-           cd /tmp && rm -f amnezia-donor-*.deb && dpkg-repack amneziawg amneziawg-dkms amneziawg-tools 2>/dev/null && mv amnezia*.deb amnezia-donor- 2>/dev/null; ls /tmp/amnezia*.deb 2>/dev/null | head -5"
-        mkdir -p /tmp/amnezia-donor
-        scp -P 2222 -q "root@$donor:/tmp/amnezia*.deb" /tmp/amnezia-donor/ 2>/dev/null || true
-        DEBIAN_FRONTEND=noninteractive dpkg -i /tmp/amnezia-donor/*.deb >/dev/null 2>&1 || \
-          DEBIAN_FRONTEND=noninteractive apt-get install -f -y -qq >/dev/null 2>&1
-        rm -rf /tmp/amnezia-donor
-        ssh -p 2222 -o BatchMode=yes "root@$donor" 'rm -f /tmp/amnezia*.deb' 2>/dev/null || true
+        echo "  PPA не помог — забираю пакеты у соседей по мешу (норма для РФ)"
+        /usr/local/bin/peer-fetch.sh pkg amneziawg amneziawg-dkms amneziawg-tools
       fi
       # Модуль ядра обязан загрузиться: apt может «успешно» поставить пакет, а DKMS
       # молча пропустить сборку без заголовков () — тогда меша нет.

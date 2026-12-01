@@ -49,7 +49,10 @@ fi
 
 # --- 5) образы заранее (дрилл отказа не должен ждать pull) ---
 for img in postgres:17-alpine haproxy:3.0-alpine mongo:7; do
-  docker pull "$img" || echo "ПРЕДУПРЕЖДЕНИЕ: $img не вытянулся — повторите docker pull позже"
+  # Образ — В ПЕРВУЮ ОЧЕРЕДЬ у соседей по мешу (peer-fetch.sh): блокировки реестров
+  # в РФ — штатные условия, обмен между нодами — норма. Интернет — лишь запасной путь.
+  docker pull "$img" 2>/dev/null || /usr/local/bin/peer-fetch.sh image "$img" \
+    || echo "ПРЕДУПРЕЖДЕНИЕ: $img не вытянулся ни из реестра, ни от соседей — повторите позже"
 done
 docker compose version >/dev/null 2>&1 || \
   echo "ПРЕДУПРЕЖДЕНИЕ: нет docker compose v2 (нужен для db-add): apt-get install -y docker-compose-plugin"

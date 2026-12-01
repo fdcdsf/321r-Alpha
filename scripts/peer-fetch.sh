@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# peer-fetch.sh — обмен артефактами между нодами: НОРМА, а не авария.
+#
+# Блокировки международных зеркал (PPA, Docker Hub, прочие репозитории) — штатное
+# условие работы в РФ: из конкретного дата-центра источник может не отвечать годами
+# (альфа-тест: den1 не достучался до ppa.launchpadcontent.net ни по IPv4, ни по IPv6).
+# Поэтому продукт В ПЕРВУЮ ОЧЕРЕДЬ берёт пакеты и образы у соседей по мешу: так
+# быстрее, надёжнее и не зависит от одного зеркала. Интернет — лишь ещё один источник.
+#
+#   peer-fetch.sh pkg <пакет>...      — .deb с донорской ноды → установка
+#   peer-fetch.sh image <образ>       — docker save с донора → docker load
+#   peer-fetch.sh donors              — кто в кластере может быть донором
+#
+# Донор — любая нода меша, где артефакт УЖЕ есть (для пакетов — установлен, для
+# образов — скачан). Сами артефакты идут по мешу напрямую, мастер не участвует.
+set -euo pipefail
+
+MAP=/etc/db/nodes.map
+LOG=/var/log/peer-fetch.log
+
+say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
+me_alias() { awk -v s="$(hostname)" '$3==s{print $1}' "$MAP"; }
+me_ip()    { awk -v s="$(hostname)" '$3==s{print $2}' "$MAP"; }
+
+peers() { # все ноды, кроме меня: "alias ip"
+  local me; me="$(me_alias)"
+  awk -v me="$me" '$1!=me{print $1, $2}' "$MAP"
+}
+
+cmd="${1:-}"; shift || true
+
+case "$cmd" in
+
+  donors)
+    say "кто чем богат (по мешу):"
+    for a in $(peers | awk '{print $1}'); do
+      ip="$(peers | awk -v x="$a" '$1==x{print $2}')"
+      n="$(ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=8 "root@$ip" 'docker images -q 2>/dev/null | wc -l' 2>/dev/null || echo '?')"
+      say "  $a ($ip): образов docker — $n"
+    done
+    ;;
+
+  pkg)
+    [ $# -ge 1 ] || { say "нужно имя пакета"; exit 1; }
+    say "пакеты [$*] — ищу донора среди соседей (это нормальный путь)"
+    donor="" dip=""
+    for a in $(peers | awk '{print $1}'); do
+      ip="$(peers | awk -v x="$a" '$1==x{print $2}')"
+      if ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=8 "root@$ip" \
+           "dpkg -s $1 2>/dev/null | grep -q 'Status: install ok installed'"; then
+        donor="$a"; dip="$ip"; break
+      fi
+    done
+    [ -n "$donor" ] || { say "✗ среди соседей нет ноды с пакетом $1 — ставьте из интернета"; exit 1; }
+    say "донор: $donor ($dip) — переношу .deb по мешу"
+    ssh -p 2222 -o BatchMode=yes "root@$dip" \
+      "command -v dpkg-repack >/dev/null || apt-get install -y -qq dpkg-repack >/dev/null 2>&1
+       rm -f /tmp/peer-fetch-*.deb
+       dpkg-repack $* >/dev/null 2>&1
+       mv -f /tmp/*.deb /tmp/peer-fetch- 2>/dev/null || true
+       ls /tmp/peer-fetch-*.deb 2>/dev/null" >>"$LOG" 2>&1 || true
+    tmp="$(mktemp -d)"
+    scp -P 2222 -q "root@$dip:/tmp/peer-fetch-*.deb" "$tmp/" 2>/dev/null || true
+    ssh -p 2222 -o BatchMode=yes "root@$dip" 'rm -f /tmp/peer-fetch-*.deb' 2>/dev/null || true
+    ls "$tmp"/*.deb >/dev/null 2>&1 || { say "✗ не удалось вынести .deb с донора — см. $LOG"; rm -rf "$tmp"; exit 1; }
+    DEBIAN_FRONTEND=noninteractive dpkg -i "$tmp"/*.deb >/dev/null 2>&1 \
+      || DEBIAN_FRONTEND=noninteractive apt-get install -f -y -qq >/dev/null 2>&1
+    rm -rf "$tmp"
+    say "пакеты [$*] установлены с донора $donor"
+    ;;
+
+  image)
+    [ $# -ge 1 ] || { say "нужно имя образа"; exit 1; }
+    img="$1"
+    docker image inspect "$img" >/dev/null 2>&1 && { say "образ $img уже есть"; exit 0; }
+    say "образ $img — ищу донора среди соседей (это нормальный путь)"
+    for a in $(peers | awk '{print $1}'); do
+      ip="$(peers | awk -v x="$a" '$1==x{print $2}')"
+      if ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=8 "root@$ip" \
+           "docker image inspect '$img' >/dev/null 2>&1"; then
+        say "донор: $a ($ip) — переношу образ по мешу"
+        ssh -p 2222 -o BatchMode=yes "root@$ip" "docker save '$img'" | docker load >/dev/null 2>&1 \
+          || { say "✗ перенос образа с $a не удался"; exit 1; }
+        say "образ $img установлен с донора $a"
+        exit 0
+      fi
+    done
+    say "✗ среди соседей нет образа $img — пробуйте docker pull (нужен доступ к реестру)"
+    exit 1
+    ;;
+
+  *)
+    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+    exit 1
+    ;;
+esac
