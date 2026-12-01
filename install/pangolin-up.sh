@@ -176,7 +176,8 @@ for pid in "${pids[@]}"; do wait "$pid" || bad=1; done
 step "Gerbil и Traefik (после готовности всех панелей)"
 pids=(); bad=0
 for a in $(node_names); do
-  ( nssh "$a" 'cd /opt/pangolin && docker compose up -d' >/dev/null && echo "стек запущен" ) \
+  ( peer_prepull "$a" /opt/pangolin
+    nssh "$a" 'cd /opt/pangolin && docker compose up -d' >/dev/null && echo "стек запущен" ) \
     2>&1 | sed "s/^/[$a] /" &
   pids+=($!)
 done
@@ -224,6 +225,7 @@ for a in $(node_names); do
       [ "$st" = "healthy" ] && break
       sleep 5
     done
+    peer_prepull "$a" /opt/pangolin
     nssh "$a" 'cd /opt/pangolin && docker compose up -d' >/dev/null 2>&1
     echo "панель $st — стек пересобран"
   ) 2>&1 | sed "s/^/[$a] /" &

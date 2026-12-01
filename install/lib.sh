@@ -103,7 +103,14 @@ nssh() { # nssh <alias> <команда...>
   ssh -i "$SSH_KEY" -p "${NPORT[$a]}" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 \
       "root@$(node_ip "$a")" "$@"
 }
-ncp() { # ncp <alias> <опции/файлы...> <куда на ноде>  (последний аргумент — путь на ноде!)
+peer_prepull() { # $1=алиас $2=каталог compose — образы СНАЧАЛА от соседей (норма для РФ)
+  # Docker Hub из части дата-центров недоступен или ползёт, а соседи образы уже имеют.
+  # Если доноров нет — compose up дотянет недостающее из реестра сам.
+  nssh "$1" "for img in \$(cd $2 && docker compose config --images 2>/dev/null); do
+    docker image inspect \"\$img\" >/dev/null 2>&1 || /usr/local/bin/peer-fetch.sh image \"\$img\" >/dev/null 2>&1 || true
+  done" >/dev/null 2>&1 || true
+}
+ncp() { # ncp <alias> <опции/файлы...> <куда на ноде>  (последний аргумент — путь на ноде!))
   local a="$1"; shift
   [ -n "${NPORT[$a]:-}" ] || detect_port "$a"
   [ "${NPORT[$a]:-0}" != 0 ] || fail "нет ssh-доступа к ноде $a"

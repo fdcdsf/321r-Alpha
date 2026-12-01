@@ -72,6 +72,7 @@ done
 
 # С чистой БД образ импортирует схему — запускать ОДИН server, чтобы не
 # повторить гонку миграций Pangolin. Резервный запускать позже.
+peer_prepull "$CONTROL_NODE" /opt/zabbix
 nssh "$CONTROL_NODE" 'cd /opt/zabbix && docker compose up -d server' >/dev/null
 ready=""
 for i in $(seq 1 90); do
