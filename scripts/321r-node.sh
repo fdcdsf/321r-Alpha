@@ -274,8 +274,11 @@ do_remove() {
   ok "nodes.map: строка $name удалена везде"
 
   say "== 3/4 Swarm =="
+  # Менеджера нельзя удалить без понижения — иначе «must be demoted to worker
+  # before removal» (альфа-тест: снятие зависало на этом).
   docker node update --availability drain "$name" 2>/dev/null || true
-  docker node rm "$name" 2>/dev/null || warn "$name: не удалился из Swarm (возможно, active) — docker node rm $name"
+  docker node demote "$name" 2>/dev/null || true
+  docker node rm "$name" 2>/dev/null || warn "$name: не удалился из Swarm — docker node demote $name && docker node rm $name"
   ok "Swarm: $name удалён (сервер не тронут)"
 
   say "== 4/4 бэкапы и мониторинг =="

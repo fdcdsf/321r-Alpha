@@ -30,7 +30,9 @@ for a in $(node_names); do
   if [ -n "$mgr_state" ]; then
     warn "$a: менеджер видит «$mgr_state» — пересоздаю членство (leave --force + join)"
     nssh "$a" 'docker swarm leave --force >/dev/null 2>&1 || true'
-    nssh "$FIRST" "docker node ls --format '{{.ID}} {{.Hostname}} {{.Status}}' | awk -v x=\"$a\" '\$2==x && \$3!=\"Ready\"{print \$1}' | while read -r id; do docker node rm -f \"\$id\" >/dev/null 2>&1; done" || true
+    # Мёртвые записи: менеджера нельзя удалить без ПОНИЖЕНИЯ (иначе «FailedPrecondition:
+    # must be demoted to worker before removal») — сперва demote, потом rm.
+    nssh "$FIRST" "docker node ls --format '{{.ID}} {{.Hostname}} {{.Status}}' | grep \" $a \" | grep -v ' Ready ' | awk '{print \$1}' | while read -r id; do docker node demote \"\$id\" >/dev/null 2>&1; docker node rm -f \"\$id\" >/dev/null 2>&1; done" || true
   fi
   nssh "$a" "docker swarm join --token $TOKEN $(node_mesh "$FIRST"):2377" >/dev/null 2>&1 || true
   ok_r=""
