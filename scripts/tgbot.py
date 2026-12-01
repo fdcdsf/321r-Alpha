@@ -731,6 +731,12 @@ def do_action(chat_id, action, msg_id=None):
         if not pw:
             finish("⚠ Пароль не передан — отправьте «имя IP пароль» заново.")
             return
+        # Долгая операция: отвечаем СРАЗУ («начинаю»), иначе бот молчит до часа.
+        try:
+            call("sendMessage", chat_id=chat_id,
+                 text="🚀 Ввожу ноду «%s» (%s) — предпроверка, меш, swarm, БД, приёмка. Обычно 10–20 минут, отчёт придёт сюда." % (name, ip))
+        except Exception:
+            pass
         out = sh("R321_NODE_PASSWORD=%s /usr/local/bin/321r-node.sh add %s %s --yes 2>&1 | tail -25"
                  % (shlex.quote(pw), shlex.quote(name), shlex.quote(ip)), timeout=3600)
         log("tgbot: node-add %s@%s" % (name, ip))
@@ -751,6 +757,11 @@ def do_action(chat_id, action, msg_id=None):
         return
     if action.startswith("member-add:"):
         _, app, n = action.split(":", 2)
+        try:
+            call("sendMessage", chat_id=chat_id,
+                 text="🚀 Добавляю инстанс «%s» на %s — копия данных займёт ~1 минуту." % (app, n))
+        except Exception:
+            pass
         out = sh("/usr/local/bin/app-member.sh add %s %s 2>&1 | tail -7" % (shlex.quote(app), shlex.quote(n)), timeout=1800)
         finish("➕ Инстанс «%s» → %s\n%s" % (app, n, out[:1600]))
         return
@@ -761,6 +772,11 @@ def do_action(chat_id, action, msg_id=None):
         return
     if action.startswith("move:"):
         _, app, f, to = action.split(":", 3)
+        try:
+            call("sendMessage", chat_id=chat_id,
+                 text="🚀 Переношу «%s»: %s → %s — пауза для клиентов ~10–20 с." % (app, f, to))
+        except Exception:
+            pass
         out = sh("/usr/local/bin/app-move.sh %s %s %s 2>&1 | tail -9" % (shlex.quote(app), shlex.quote(f), shlex.quote(to)), timeout=1800)
         finish("↔ Перенос «%s»: %s → %s\n%s" % (app, f, to, out[:1600]))
         return
