@@ -475,7 +475,8 @@ def scr_lt(arg):
 
 def scr_act(_=""):
     return ("⚙ Действия (опасные — с подтверждением):",
-            grid([[("🚀 Бэкап сейчас", "ask:backup")],
+            grid([[("🩺 Проверить кластер (doctor)", "do:doctor")],
+                  [("🚀 Бэкап сейчас", "ask:backup")],
                   [("🧪 Верификация восстановления", "ask:verify")],
                   [("📦 Выгрузка на физ. диск", "ask:export")],
                   [("⚠ АВАРИЙНЫЙ РЕЖИМ", "ask:survival")], [BACK]]))
@@ -747,6 +748,15 @@ def do_action(chat_id, action, msg_id=None):
         out = sh("/usr/local/bin/321r-node.sh remove %s --yes 2>&1 | tail -20" % shlex.quote(name), timeout=900)
         log("tgbot: node-remove %s" % name)
         finish("🖥 Нода «%s» выведена:\n%s" % (name, out[:2400]))
+        return
+    if action == "doctor":
+        try:
+            call("sendMessage", chat_id=chat_id,
+                 text="🩺 Проверяю кластер (321r-doctor.sh) — обычно 10–30 секунд…")
+        except Exception:
+            pass
+        out = sh("/usr/local/bin/321r-doctor.sh 2>&1 | tail -40", timeout=180)
+        finish("🩺 Диагностика кластера:\n%s" % out[:2800])
         return
     if action == "node-cancel":
         try:
