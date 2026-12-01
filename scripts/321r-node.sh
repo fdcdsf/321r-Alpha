@@ -157,9 +157,12 @@ do_add() {
   { cat "$REPO/scripts/peer-fetch.sh"; } | probe "$ip" "$pw" \
       'cat > /usr/local/bin/peer-fetch.sh && chmod 755 /usr/local/bin/peer-fetch.sh' 2>/dev/null \
     && ok "peer-fetch на месте" || warn "peer-fetch не доставился"
+  # Карту — ПЕРЕЗАПИСЬЮ авторитетным содержимым: «не трогать существующую» оставляло
+  # старый трёхколоночный формат без публичных адресов (альфа-тест: запасной путь
+  # не знал, куда падать).
   printf '%s\n' "$mapbody" | probe "$ip" "$pw" \
-      'grep -q "'"$name"' " /etc/db/nodes.map 2>/dev/null || { mkdir -p /etc/db; cat >> /etc/db/nodes.map; }' 2>/dev/null \
-    && ok "nodes.map доставлена ($(printf '%s\n' "$mapbody" | wc -l) строк)" || warn "nodes.map не доставилась"
+      'mkdir -p /etc/db && cat > /etc/db/nodes.map && chmod 600 /etc/db/nodes.map' 2>/dev/null \
+    && ok "nodes.map доставлена ($(printf '%s\n' "$mapbody" | wc -l) строк, 4 столбца)" || warn "nodes.map не доставилась"
   export R321_NODE_PASSWORD="$pw"
   ( cd "$REPO" && ./install/install.sh --from=preflight --to=swarm ) >>"$LOG" 2>&1 \
     || die "шаг preflight..swarm не прошёл — см. $LOG"
