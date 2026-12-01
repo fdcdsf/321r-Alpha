@@ -35,8 +35,9 @@ for a in $(node_names); do
       echo "deb [signed-by=/etc/apt/keyrings/amnezia.gpg] https://ppa.launchpadcontent.net/amnezia/ppa/ubuntu $suite main" \
         > /etc/apt/sources.list.d/amnezia.list
       export DEBIAN_FRONTEND=noninteractive
-      apt_retry $APTQ update -qq
-      apt_retry $APTQ install -y -qq amneziawg >/dev/null
+      apt_retry $APTQ update -qq || true
+      # Отказ apt НЕ фатален: под set -e он убивал скрипт до запасного пути (альфа-тест).
+      apt_retry $APTQ install -y -qq amneziawg >/dev/null || true
       # PPA может быть недоступен из сети конкретного дата-центра — в РФ это штат,
       # а не авария (альфа-тест: den1 не достучался до ppa.launchpadcontent.net ни по
       # IPv4, ни по IPv6). Поэтому нормальный путь такой: берём пакеты у СОСЕДЕЙ по
