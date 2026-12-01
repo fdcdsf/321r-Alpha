@@ -178,8 +178,8 @@ ensure_access() {
     command -v sshpass >/dev/null 2>&1 || fail "нет доступа к $ip, а sshpass для входа по паролю не установлен (apt-get install sshpass)"
     # Автоматизация (321r-node.sh / бот): пароль одной переменной, без интерактива.
     # Переменная живёт только на время вызова и нигде не сохраняется.
-    if [ -n "${321R_NODE_PASSWORD:-}" ]; then
-      pw="$321R_NODE_PASSWORD"
+    if [ -n "${R321_NODE_PASSWORD:-}" ]; then
+      pw="$R321_NODE_PASSWORD"
     else
       read -rsp "  Пароль root@$ip (Enter = пропустить): " pw; echo
     fi

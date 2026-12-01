@@ -13,7 +13,7 @@
 #   321r-node.sh status                            — состав и свежесть карт
 #
 # Пароль — ТОЛЬКО для первого ключевого доступа (дальше работает ключ кластера).
-# Пароль можно передать и переменной 321R_NODE_PASSWORD (так делает бот) —
+# Пароль можно передать и переменной R321_NODE_PASSWORD (так делает бот) —
 # он нигде не сохраняется и не пишется в логи.
 set -euo pipefail
 
@@ -58,7 +58,7 @@ probe() {
 # ---------- check: что за сервер ----------
 do_check() {
   local ip="${1:?нужен IP сервера}" pw="${2:-}"
-  [ -n "$pw" ] || pw="${321R_NODE_PASSWORD:-}"
+  [ -n "$pw" ] || pw="${R321_NODE_PASSWORD:-}"
   say "проверяю сервер $ip ..."
   local facts
   facts="$(probe "$ip" "$pw" 'echo "host=$(hostname)"; . /etc/os-release; echo "os=$PRETTY_NAME"; echo "cpu=$(nproc)"; echo "ram=$(( $(awk "/MemTotal/{print \$2}" /proc/meminfo) / 1024 ))"; echo "disk=$(df -m / | awk "NR==2{print \$4}")"; echo "virt=$(systemd-detect-virt 2>/dev/null || echo "?")"' )" \
@@ -95,7 +95,7 @@ do_add() {
       *) die "неизвестный аргумент: $a" ;;
     esac
   done
-  [ -n "$pw" ] || pw="${321R_NODE_PASSWORD:-}"
+  [ -n "$pw" ] || pw="${R321_NODE_PASSWORD:-}"
   [ -f "$INV" ] || die "нет $INV — add запускается на сервере-мастере"
   in_cluster "$name" && die "нода $name уже в инвентаре"
   node_names | awk '{print $2}' | grep -qx "$ip" && die "IP $ip уже занят другой нодой"
@@ -124,7 +124,7 @@ do_add() {
   ok "inventory.conf: '$name $ip $mip $role'"
 
   say "== 3/6 установщик (доступ, меш, swarm, слой БД, dns, агенты) =="
-  export 321R_NODE_PASSWORD="$pw"
+  export R321_NODE_PASSWORD="$pw"
   ( cd "$REPO" && ./install/install.sh --from=preflight --to=swarm ) >>"$LOG" 2>&1 \
     || die "шаг preflight..swarm не прошёл — см. $LOG"
   ( cd "$REPO" && ./install/install.sh --from=db --to=db ) >>"$LOG" 2>&1 \
