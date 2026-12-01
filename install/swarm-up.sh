@@ -34,6 +34,9 @@ for a in $(node_names); do
     # must be demoted to worker before removal») — сперва demote, потом rm.
     nssh "$FIRST" "docker node ls --format '{{.ID}} {{.Hostname}} {{.Status}}' | grep \" $a \" | grep -v ' Ready ' | awk '{print \$1}' | while read -r id; do docker node demote \"\$id\" >/dev/null 2>&1; docker node rm -f \"\$id\" >/dev/null 2>&1; done" || true
   fi
+  # Перед join — всегда локальный выход: нода может помнить «я в рое», когда менеджер
+  # о ней уже не знает (и join отвечает «already part of a swarm») — альфа-тест.
+  nssh "$a" 'docker swarm leave --force >/dev/null 2>&1 || true'
   nssh "$a" "docker swarm join --token $TOKEN --listen-addr $(node_mesh "$a"):2377 --advertise-addr $(node_mesh "$a") $(node_mesh "$FIRST"):2377" 2>&1 | sed "s/^/  join: /" || true
   ok_r=""
   for i in $(seq 1 12); do
