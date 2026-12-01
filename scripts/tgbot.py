@@ -913,13 +913,35 @@ def handle_text(chat_id, text):
 
 
 def handle_document(chat_id, msg):
-    """Замена WARP-конфига: бот принимает .conf, кладёт на ноду, применяет с откатом."""
+    """Файлы: .tar.gz — обновление продукта; .conf — замена WARP-конфига."""
+    doc = msg.get("document") or {}
+    fname = doc.get("file_name", "")
+    # --- обновление продукта файлом (docs: 321r-update.sh) ---
+    if fname.endswith(".tar.gz") or fname.endswith(".tgz"):
+        try:
+            call("sendMessage", chat_id=chat_id,
+                 text="📦 Принял «%s» — распаковываю и обновляю продукт (мастер + все ноды)…" % fname)
+            r = call("getFile", file_id=doc["file_id"])
+            url = "https://api.telegram.org/file/bot%s/%s" % (TOKEN, r["result"]["file_path"])
+            local = "/tmp/321r-update-%d.tar.gz" % int(time.time())
+            urllib.request.urlretrieve(url, local)
+            sh("rm -rf /root/321r-update && mkdir -p /root/321r-update", timeout=10)
+            sh("tar xzf %s -C /root/321r-update --strip-components=1 2>/dev/null || tar xzf %s -C /root/321r-update"
+               % (shlex.quote(local), shlex.quote(local)), timeout=120)
+            os.remove(local)
+            out = sh("/usr/local/bin/321r-update.sh /root/321r-update 2>&1 | tail -12", timeout=600)
+            finish("📦 Обновление продукта:\n%s" % out[:1800])
+        except Exception as e:
+            log("tgbot: update file: %s" % e)
+            try:
+                call("sendMessage", chat_id=chat_id, text="⚠ Обновление не применилось: %s" % e)
+            except Exception:
+                pass
+        return
     p = pend_get()
     if not p or p.get("chat") != chat_id or time.time() - p.get("ts", 0) > 3600:
         return
     node, ip = p["node"], node_ip(p["node"])
-    doc = msg.get("document") or {}
-    fname = doc.get("file_name", "")
     if not fname.endswith(".conf"):
         try:
             call("sendMessage", chat_id=chat_id, text="⚠ Жду .conf (WireGuard/AmneziaWG), а не «%s»." % fname)
