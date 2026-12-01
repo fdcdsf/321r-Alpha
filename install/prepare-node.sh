@@ -22,12 +22,17 @@ else
   echo "  виртуализация: $VIRT ✓"
 fi
 
-# --- 1) hostname = короткое имя (по нему идёт маппинг нод; только на СВЕЖЕЙ ноде) ---
-if [ ! -f /etc/db/nodes.map ]; then
+# --- 1) hostname = имя из инвентаря (по нему идёт маппинг нод) ---
+# БЕЗУСЛОВНО: раньше имя ставилось только «на свежей ноде» (по наличию карты), и
+# любой обход карты оставлял провайдерское имя — db-guard не находил себя в карте
+# и пропускал тики (альфа-тест: ale1 с именем pqhienfjzn не имел никакой автоматики).
+old_hn="$(hostname)"
+if [ "$old_hn" != "$ALIAS" ]; then
   hostnamectl set-hostname "$ALIAS"
-  echo "  hostname: $ALIAS"
+  grep -q '127.0.1.1' /etc/hosts && sed -i "s/^127.0.1.1.*/127.0.1.1\t$ALIAS/" /etc/hosts || echo -e "127.0.1.1\t$ALIAS" >> /etc/hosts
+  echo "  hostname: $ALIAS (был $old_hn)"
 else
-  echo "  hostname не трогаем (нода уже в кластере)"
+  echo "  hostname: $ALIAS ✓"
 fi
 
 # --- 2) пакеты и Docker ---
