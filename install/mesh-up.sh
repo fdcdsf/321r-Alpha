@@ -115,19 +115,28 @@ done
 # 5) сервис подъёма + порт в firewall
 for a in $(node_names); do
   ncp "$a" "$ROOT/scripts/awg0-up.sh" /usr/local/sbin/awg0-up.sh
+  # restart, а не «enable --now»: --now НЕ перечитывает уже работающий сервис, и у
+  # старых нод в работе оставался прежний состав пиров (альфа-тест: новая нода
+  # была в конфиге всех, но ни с кем не поздоровалась). Перерыв — секунды.
   nssh "$a" 'chmod +x /usr/local/sbin/awg0-up.sh
     systemctl daemon-reload
-    systemctl enable --now awg0.service >/dev/null 2>&1
+    systemctl enable awg0.service >/dev/null 2>&1
+    systemctl restart awg0.service >/dev/null 2>&1
     ufw allow 51821/udp >/dev/null'
-  ok "$a: awg0.service включён"
+  ok "$a: awg0.service перезапущен с новым составом пиров"
 done
 
-# 6) проверка: рукопожатия и пинги через меш
-sleep 5
+# 6) проверка: рукопожатия и пинги через меш (ждём сходимости до 90 с: меш
+#    рукопожимается не мгновенно — спешка давала ложные «4 из 5»)
 bad=0
 for a in $(node_names); do
-  hs="$(nssh "$a" 'bin=$(command -v awg || command -v wg); "$bin" show wg0 latest-handshakes | awk "\$2>0" | wc -l')"
   need=$(($(node_names | wc -w) - 1))
+  hs=0
+  for i in $(seq 1 18); do
+    hs="$(nssh "$a" 'bin=$(command -v awg || command -v wg); "$bin" show wg0 latest-handshakes | awk "\$2>0" | wc -l')"
+    [ "${hs:-0}" -ge "$need" ] && break
+    sleep 5
+  done
   if [ "${hs:-0}" -ge "$need" ]; then ok "$a: рукопожатия со всеми ($hs/$need)"; else warn "$a: рукопожатий $hs из $need"; bad=1; fi
   ping_ok="$(nssh "$a" "for m in $(node_names | grep -v "^$a\$" | while read -r p; do node_mesh "$p"; done | tr '\n' ' '); do ping -c1 -W2 \$m >/dev/null 2>&1 && echo ok; done | wc -l")"
   [ "$ping_ok" -ge "$need" ] && ok "$a: ping до всех соседей через меш" || { warn "$a: ping до соседей: $ping_ok из $need"; bad=1; }
