@@ -265,6 +265,7 @@ do_remove() {
   say "== 2/4 инвентарь и nodes.map =="
   local tmp; tmp="$(mktemp)"
   grep -v "\"$name " "$INV" > "$tmp" && mv "$tmp" "$INV"
+  rm -f "/var/lib/321r/enrolled-$name"   # маркер полного ввода больше не актуален
   ok "inventory.conf: строка $name удалена"
   for n in $(node_names) "$name"; do
     ipn="$(node_ip_of "$n")"; [ -n "$ipn" ] || ipn="$(node_mesh "$n")"
