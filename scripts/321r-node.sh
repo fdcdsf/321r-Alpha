@@ -108,12 +108,11 @@ do_add() {
   [ -n "$pw" ] || pw="${R321_NODE_PASSWORD:-}"
   [ -f "$INV" ] || die "нет $INV — add запускается на сервере-мастере"
   if in_cluster "$name"; then
-    # «Готовность» — НЕ строка в карте (карта пишется заранее, ещё до установки):
-    # настоящие признаки — членство в Swarm и живой туннель. Иначе прерванный ввод
-    # объявляется завершённым (альфа-тест).
-    if docker node ls --format '{{.Hostname}}' 2>/dev/null | grep -qx "$name" \
-       && ssh -p 2222 -o BatchMode=yes "root@$ip" 'systemctl is-active awg0 >/dev/null 2>&1' 2>/dev/null; then
-      die "нода $name уже полностью добавлена (в Swarm и меш поднят)"
+    # Готовность — маркер, поставленный в САМОМ КОНЦЕ ввода (после всех шагов и
+    # приёмки): Swarm+меш — промежуточные признаки, по ним прерванный ввод
+    # объявлялся завершённым, хотя шаги БД/DNS/агентов не выполнялись (альфа-тест).
+    if [ -f "/var/lib/321r/enrolled-$name" ]; then
+      die "нода $name уже полностью добавлена (маркер /var/lib/321r/enrolled-$name)"
     fi
     warn "нода $name уже в инвентаре — возобновляю ввод с шага установщика"
   fi
@@ -212,6 +211,8 @@ do_add() {
   local total; total="$(node_names | wc -l)"
   say "  рукопожатий меша: $hs из $(( total - 1 )) ожидаемых"
   [ "$sw" -ge 1 ] && ok "нода в Swarm" || warn "ноды нет в docker node ls"
+  mkdir -p /var/lib/321r
+  date -Is > "/var/lib/321r/enrolled-$name"   # маркер полного ввода (см. проверку выше)
   echo
   ok "НОДА $name ВВЕДЕНА. Проверки: install/install.sh --check; полный чек-лист — docs/add-node.md"
 }
