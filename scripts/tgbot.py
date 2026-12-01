@@ -198,6 +198,7 @@ def scr_main():
                   [("🧩 Приложения", "m:apps"), ("📦 Контейнеры", "m:ctop")],
                   [("💾 Бэкапы", "m:backup"), ("🗄 Базы данных", "m:db")],
                   [("🖥 Серверы", "m:srv"), ("📜 Логи", "m:logs")],
+                  [("➕➖ Ноды (ввод/вывод)", "m:nodes")],
                   [("🛡 WARP/mtproto", "m:warp"), ("⚙ Действия", "m:act")],
                   [("ℹ Помощь", "m:help")]]))
 
@@ -498,6 +499,11 @@ def scr_ask(arg):
     elif arg.startswith("move:"):
         _, app, f, to = arg.split(":", 3)
         t = "Перенести инстанс БД «%s» с %s на %s? (даунтайм ~10–20 с)" % (app, f, to)
+    elif arg.startswith("node-remove:"):
+        n = arg.split(":", 1)[1]
+        t = ("⚠ Убрать ноду «%s» из кластера?\n"
+             "Проверки: минимум 3 ноды, первичные БД нужно сначала перенести (app-move). "
+             "Нода уйдёт из placement, инвентаря, карты и Swarm. Сервер НЕ стирается." % n)
     elif arg.startswith("warptoggle:"):
         t = "WARP на ноде %s: переключить (вкл/выкл)?" % arg.split(":", 1)[1]
     elif arg.startswith("warpall:"):
@@ -583,7 +589,76 @@ def scr_instm(arg):
     return ("↔ Перенести инстанс «%s» с %s — на какую ноду?" % (app, frm), grid(rows))
 
 
+# ======================= ЖИЗНЕННЫЙ ЦИКЛ НОД (docs/add-node.md) =======================
+# Бот — направляющая обёртка над движком 321r-node.sh: он спрашивает параметры,
+# показывает план и запускает. Полный вариант — консоль, те же команды.
+NODEPW = "/tmp/tgbot-nodepw.json"   # пароль новой ноды живёт только в памяти файла до старта
+
+
+def scr_nodes(_=""):
+    lines = ["🖥 Ноды кластера", ""]
+    for name, ip in cluster_nodes():
+        lines.append("· %s — %s" % (name, ip))
+    lines.append("")
+    lines.append("Добавление: отправьте ОДНО сообщение вида")
+    lines.append("«имя IP пароль» (например: den1 1.2.3.4 secretpass) —")
+    lines.append("бот проверит сервер, покажет план и спросит подтверждение.")
+    rows = [[("➕ Добавить ноду", "m:nodeadd"), ("➖ Убрать ноду", "m:noderem")]]
+    rows.append([("🔄 Обновить", "r:m:nodes"), ("◀ Назад", "m:main")])
+    return ("\n".join(lines)[:3900], grid(rows))
+
+
+def scr_nodeadd(_=""):
+    t = ("➕ Добавление ноды\n\n"
+         "Отправьте одним сообщением: имя IP пароль\n"
+         "Например: den1 45.12.75.56 mypassword\n\n"
+         "· имя — строчные буквы, цифры, дефис\n"
+         "· пароль — только для первого ключевого доступа, нигде не сохраняется\n"
+         "· дальше всё делает 321r-node.sh add (предпроверка, меш, swarm, БД, приёмка)\n\n"
+         "Команда для консоли: 321r-node.sh check|add <имя> <ip>")
+    return (t, grid([[("◀ Назад", "m:nodes")]]))
+
+
+def scr_noderem(_=""):
+    rows = [[(n, "ask:node-remove:" + n) for n, _i in cluster_nodes()[i:i + 2]] for i in range(0, len(cluster_nodes()), 2)]
+    rows.append([("◀ Назад", "m:nodes")])
+    return ("➖ Убрать ноду — какую?\n\n"
+            "Бот проверит безопасности (минимум 3 ноды, первичные БД нужно сначала "
+            "перенести), покажет план и спросит дважды. Сервер не стирается.", grid(rows))
+
+
+def node_plan(name, ip, pw):
+    """Предпроверка сервера движком — вернуть текст плана или ошибку."""
+    out = sh("R321_NODE_PASSWORD=%s /usr/local/bin/321r-node.sh check %s 2>&1"
+             % (shlex.quote(pw), shlex.quote(ip)), timeout=90)
+    return out
+
+
+def scr_nodes_do(arg):
+    """Форма подтверждения добавления: arg = имя:ip (пароль уже в файле)."""
+    name, ip = arg.split(":", 1)
+    try:
+        st = json.load(open(NODEPW))
+        pw = st.get("pw", "")
+    except Exception:
+        pw = ""
+    if not pw:
+        return ("⚠ Пароль не передан — отправьте сообщение «имя IP пароль» заново.", grid([[("◀ Назад", "m:nodes")]]))
+    plan = node_plan(name, ip, pw)
+    t = "➕ Добавляю ноду «%s» (%s)\n\n%s\n\nВсё верно?" % (name, ip, plan[:2200])
+    return (t, grid([[("✅ Да, вводить", "do:node-add:%s:%s" % (name, ip))],
+                     [("❌ Отмена", "do:node-cancel")]]))
+
+
 def render(data):
+    if data.startswith("m:nodesdo:"):
+        return scr_nodes_do(data[10:])
+    if data == "m:nodes":
+        return scr_nodes()
+    if data == "m:nodeadd":
+        return scr_nodeadd()
+    if data == "m:noderem":
+        return scr_noderem()
     if data.startswith("m:app:"):
         return scr_app(data[6:])
     if data.startswith("m:appc:"):
@@ -642,6 +717,37 @@ def do_action(chat_id, action, msg_id=None):
         out = sh("%s root@%s 'docker restart %s'" % (SSH, node_ip(n), shlex.quote(c)), timeout=60)
         log("tgbot: restart %s@%s -> %s" % (c, n, out))
         finish("✅ «%s» на %s перезапущен.%s" % (c, n, (" (" + out + ")") if out else ""))
+        return
+    if action.startswith("node-add:"):
+        _, name, ip = action.split(":", 2)
+        try:
+            pw = json.load(open(NODEPW)).get("pw", "")
+        except Exception:
+            pw = ""
+        try:
+            os.remove(NODEPW)
+        except Exception:
+            pass
+        if not pw:
+            finish("⚠ Пароль не передан — отправьте «имя IP пароль» заново.")
+            return
+        out = sh("R321_NODE_PASSWORD=%s /usr/local/bin/321r-node.sh add %s %s --yes 2>&1 | tail -25"
+                 % (shlex.quote(pw), shlex.quote(name), shlex.quote(ip)), timeout=3600)
+        log("tgbot: node-add %s@%s" % (name, ip))
+        finish("🖥 Ввод ноды «%s» завершён:\n%s" % (name, out[:2400]))
+        return
+    if action.startswith("node-remove:"):
+        name = action.split(":", 1)[1]
+        out = sh("/usr/local/bin/321r-node.sh remove %s --yes 2>&1 | tail -20" % shlex.quote(name), timeout=900)
+        log("tgbot: node-remove %s" % name)
+        finish("🖥 Нода «%s» выведена:\n%s" % (name, out[:2400]))
+        return
+    if action == "node-cancel":
+        try:
+            os.remove(NODEPW)
+        except Exception:
+            pass
+        finish("❌ Добавление ноды отменено.")
         return
     if action.startswith("member-add:"):
         _, app, n = action.split(":", 2)
@@ -738,7 +844,20 @@ def handle_text(chat_id, text):
     cmd = parts[0].split("@")[0].lstrip("/") if text else ""
     alias = {"start": "m:main", "menu": "m:main", "help": "m:help", "status": "m:status",
              "services": "m:services", "backup": "m:backup", "db": "m:db", "disk": "m:srv",
-             "logs": "m:logs", "apps": "m:apps", "containers": "m:ctop", "warp": "m:warp"}
+             "logs": "m:logs", "apps": "m:apps", "containers": "m:ctop", "warp": "m:warp",
+             "nodes": "m:nodes", "addnode": "m:nodeadd", "delnode": "m:noderem"}
+    # Форма добавления ноды: «имя IP пароль» — три слова, второе похоже на IP.
+    if len(parts) == 3 and re.match(r"^\d{1,3}(\.\d{1,3}){3}$", parts[1]) and re.match(r"^[a-z0-9-]+$", parts[0]):
+        try:
+            json.dump({"pw": parts[2]}, open(NODEPW, "w"))
+        except Exception:
+            pass
+        t, k = render("m:nodesdo:" + parts[0] + ":" + parts[1])
+        try:
+            call("sendMessage", chat_id=chat_id, text=t, reply_markup=json.dumps({"inline_keyboard": k}))
+        except Exception:
+            pass
+        return
     if cmd == "ping":
         try:
             call("sendMessage", chat_id=chat_id, text="pong · нода " + NODE)
