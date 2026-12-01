@@ -28,9 +28,11 @@ warn() { say "! $*"; }
 die()  { say "✗ $*" >&2; exit 1; }
 
 # ---------- инвентарь ----------
-node_lines()  { grep -E '^\s*"[a-z0-9-]+ ' "$INV" 2>/dev/null | sed 's/.*"\(.*\)".*/\1/'; }
+# Парсим ТОЛЬКО блок NODES=( ... ): в inventory.conf есть ещё и APPS= с похожими
+# строками в кавычках — жадный grep принимал приложения за ноды (альфа-тест).
+node_lines()  { awk '/^NODES=\(/,/^)/' "$INV" 2>/dev/null | grep -E '^\s*"[a-z0-9-]+ ' | sed 's/.*"\(.*\)".*/\1/'; }
 node_names()  { node_lines | awk '{print $1}'; }
-node_mesh()   { awk -v a="$1" '$1==a{print $3}' "$MAP" 2>/dev/null; }
+node_mesh()   { awk -v a="$1" '$1==a{print $2}' "$MAP" 2>/dev/null; }
 node_ip_of()  { node_lines | awk -v a="$1" '$1==a{print $2}'; }
 node_role()   { node_lines | awk -v a="$1" '$1==a{print $4}'; }
 in_cluster()  { node_names | grep -qx "$1"; }
@@ -98,7 +100,13 @@ do_add() {
   done
   [ -n "$pw" ] || pw="${R321_NODE_PASSWORD:-}"
   [ -f "$INV" ] || die "нет $INV — add запускается на сервере-мастере"
-  in_cluster "$name" && die "нода $name уже в инвентаре"
+  if in_cluster "$name"; then
+    # Возобновление: нода уже в инвентаре (прерванный ввод) — продолжаем без строки.
+    if grep -q "^$name " "$MAP" 2>/dev/null; then
+      die "нода $name уже полностью добавлена (есть в inventory и nodes.map)"
+    fi
+    warn "нода $name уже в инвентаре — возобновляю ввод с шага установщика"
+  fi
   node_names | awk '{print $2}' | grep -qx "$ip" && die "IP $ip уже занят другой нодой"
   case "$name" in
     *[!a-z0-9-]*) die "имя ноды: только строчные буквы, цифры и дефис" ;;
@@ -117,12 +125,19 @@ do_add() {
   fi
 
   say "== 2/6 инвентарь =="
-  local tmp; tmp="$(mktemp)"
-  awk -v ins="  \"$name $ip $mip $role\"" '
-    /^NODES=\(/ && !done { print; print ins; done=1; next } { print }
-  ' "$INV" > "$tmp" && mv "$tmp" "$INV"
-  grep -q "\"$name $ip $mip $role\"" "$INV" || die "строка не попала в инвентарь"
-  ok "inventory.conf: '$name $ip $mip $role'"
+  if in_cluster "$name"; then
+    ok "inventory.conf: строка $name уже есть (возобновление)"
+  else
+    local tmp; tmp="$(mktemp)"
+    # строку — в КОНЕЦ блока NODES: порядок списка задаёт mesh-адреса и цепь бэкапов
+    awk -v ins="  \"$name $ip $mip $role\"" '
+      /^NODES=\(/ { inb=1 }
+      inb && /^\)/ && !done { print ins; done=1; inb=0 }
+      { print }
+    ' "$INV" > "$tmp" && mv "$tmp" "$INV"
+    grep -q "\"$name $ip $mip $role\"" "$INV" || die "строка не попала в инвентарь"
+    ok "inventory.conf: '$name $ip $mip $role'"
+  fi
 
   say "== 3/6 установщик (доступ, меш, swarm, слой БД, dns, агенты) =="
   export R321_NODE_PASSWORD="$pw"
