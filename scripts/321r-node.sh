@@ -285,11 +285,19 @@ do_remove() {
 
   say "== 3/4 Swarm =="
   # Менеджера нельзя удалить без понижения — иначе «must be demoted to worker
-  # before removal» (альфа-тест: снятие зависало на этом).
+  # before removal». И после demote rm не всегда проходит сразу — ждём и повторяем.
   docker node update --availability drain "$name" 2>/dev/null || true
   docker node demote "$name" 2>/dev/null || true
-  docker node rm "$name" 2>/dev/null || warn "$name: не удалился из Swarm — docker node demote $name && docker node rm $name"
-  ok "Swarm: $name удалён (сервер не тронут)"
+  ok_sw=""
+  for i in 1 2 3 4 5; do
+    docker node rm "$name" >/dev/null 2>&1 && { ok_sw=1; break; }
+    sleep 3
+  done
+  if [ -n "$ok_sw" ]; then
+    ok "Swarm: $name удалён (сервер не тронут)"
+  else
+    warn "$name: не удалился из Swarm — выполните: docker node demote $name && docker node rm $name"
+  fi
 
   say "== 4/4 бэкапы и мониторинг =="
   say "  цепочка копий пересчитается из nodes.map автоматически; Zabbix: уберите хост $name"
