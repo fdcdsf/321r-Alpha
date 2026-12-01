@@ -74,13 +74,12 @@ case "$cmd" in
     say "донор: $donor ($dip) — переношу .deb по мешу"
     ssh -p 2222 -o BatchMode=yes "root@$dip" \
       "command -v dpkg-repack >/dev/null || apt-get install -y -qq dpkg-repack >/dev/null 2>&1
-       rm -f /tmp/peer-fetch-*.deb
-       dpkg-repack $* >/dev/null 2>&1
-       mv -f /tmp/*.deb /tmp/peer-fetch- 2>/dev/null || true
-       ls /tmp/peer-fetch-*.deb 2>/dev/null" >>"$LOG" 2>&1 || true
+       rm -rf /tmp/peer-fetch && mkdir -p /tmp/peer-fetch
+       cd /tmp/peer-fetch && dpkg-repack $* >/dev/null 2>&1
+       ls /tmp/peer-fetch/*.deb 2>/dev/null | wc -l" >>"$LOG" 2>&1 || true
     tmp="$(mktemp -d)"
-    scp -P 2222 -q "root@$dip:/tmp/peer-fetch-*.deb" "$tmp/" 2>/dev/null || true
-    ssh -p 2222 -o BatchMode=yes "root@$dip" 'rm -f /tmp/peer-fetch-*.deb' 2>/dev/null || true
+    scp -P 2222 -q "root@$dip:/tmp/peer-fetch/*.deb" "$tmp/" 2>/dev/null || true
+    ssh -p 2222 -o BatchMode=yes "root@$dip" 'rm -rf /tmp/peer-fetch' 2>/dev/null || true
     ls "$tmp"/*.deb >/dev/null 2>&1 || { say "✗ не удалось вынести .deb с донора — см. $LOG"; rm -rf "$tmp"; exit 1; }
     DEBIAN_FRONTEND=noninteractive dpkg -i "$tmp"/*.deb >/dev/null 2>&1 \
       || DEBIAN_FRONTEND=noninteractive apt-get install -f -y -qq >/dev/null 2>&1
