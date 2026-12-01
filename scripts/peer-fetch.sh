@@ -22,9 +22,18 @@ say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
 me_alias() { awk -v s="$(hostname)" '$3==s{print $1}' "$MAP"; }
 me_ip()    { awk -v s="$(hostname)" '$3==s{print $2}' "$MAP"; }
 
-peers() { # все ноды, кроме меня: "alias ip"
+peers() { # все ноды, кроме меня: "alias mesh-ip pub-ip"
   local me; me="$(me_alias)"
-  awk -v me="$me" '$1!=me{print $1, $2}' "$MAP"
+  awk -v me="$me" '$1!=me{print $1, $2, $4}' "$MAP"
+}
+
+reachable() { # $1=mesh-ip $2=pub-ip → печатает адрес, куда реально можно попасть
+  if ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=6 "root@$1" true 2>/dev/null; then
+    echo "$1"
+  elif [ -n "${2:-}" ] && ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=6 "root@$2" true 2>/dev/null; then
+    echo "$2"
+  fi
+  return 0
 }
 
 cmd="${1:-}"; shift || true
@@ -52,8 +61,11 @@ case "$cmd" in
     say "пакеты [$*] — ищу донора среди соседей (это нормальный путь)"
     donor="" dip=""
     for a in $(peers | awk '{print $1}'); do
-      ip="$(peers | awk -v x="$a" '$1==x{print $2}')"
-      if ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=8 "root@$ip" \
+      mip="$(peers | awk -v x="$a" '$1==x{print $2}')"
+      pip="$(peers | awk -v x="$a" '$1==x{print $3}')"
+      ip="$(reachable "$mip" "$pip")"
+      [ -n "$ip" ] || continue
+      if ssh -p 2222 -o BatchMode=yes "root@$ip" \
            "dpkg -s $1 2>/dev/null | grep -q 'Status: install ok installed'"; then
         donor="$a"; dip="$ip"; break
       fi
@@ -83,8 +95,11 @@ case "$cmd" in
     docker image inspect "$img" >/dev/null 2>&1 && { say "образ $img уже есть"; exit 0; }
     say "образ $img — ищу донора среди соседей (это нормальный путь)"
     for a in $(peers | awk '{print $1}'); do
-      ip="$(peers | awk -v x="$a" '$1==x{print $2}')"
-      if ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=8 "root@$ip" \
+      mip="$(peers | awk -v x="$a" '$1==x{print $2}')"
+      pip="$(peers | awk -v x="$a" '$1==x{print $3}')"
+      ip="$(reachable "$mip" "$pip")"
+      [ -n "$ip" ] || continue
+      if ssh -p 2222 -o BatchMode=yes "root@$ip" \
            "docker image inspect '$img' >/dev/null 2>&1"; then
         say "донор: $a ($ip) — переношу образ по мешу"
         ssh -p 2222 -o BatchMode=yes "root@$ip" "docker save '$img'" | docker load >/dev/null 2>&1 \

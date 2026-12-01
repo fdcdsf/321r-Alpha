@@ -5,8 +5,10 @@
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/lib.sh"
 
-# 1) карта нод (alias -> mesh-ip -> имя в swarm). Генерируем ИЗ ИНВЕНТАРЯ и только если
-#    её ещё нет: без карты не работают ни db-prep, ни db-guard, ни скрипты БД.
+# 1) карта нод (alias -> mesh-ip -> имя в swarm -> публичный ip). Генерируем ИЗ ИНВЕНТАРЯ
+#    и только если её ещё нет: без карты не работают ни db-prep, ни db-guard, ни скрипты БД.
+#    Публичный адрес — запасной путь туда же: меш может быть ещё не поднят (установка)
+#    или уже упал (авария), а управлять нодой надо в любом случае.
 for a in $(node_names); do
   if nssh "$a" '[ -f /etc/db/nodes.map ]'; then
     ok "$a: nodes.map уже есть (не трогаем)"
@@ -14,7 +16,7 @@ for a in $(node_names); do
   fi
   {
     for p in $(node_names); do
-      echo "$p $(node_mesh "$p") $p"   # на свежей ноде hostname = имя из инвентаря
+      echo "$p $(node_mesh "$p") $p $(node_ip "$p")"   # на свежей ноде hostname = имя из инвентаря
     done
   } | nssh "$a" 'cat > /etc/db/nodes.map && chmod 600 /etc/db/nodes.map'
   ok "$a: nodes.map собран из инвентаря"

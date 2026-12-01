@@ -151,7 +151,9 @@ do_add() {
   # соседей по /etc/db/nodes.map, которую иначе создаст только шаг db (позже меша) —
   # получалась петля «инструмент есть, а соседей он не знает» (альфа-тест).
   say "  доставляю peer-fetch и nodes.map на ноду (нужны шагу меша)..."
-  mapbody="$(node_lines | awk '{print $1" "$3" "$1}')"
+  # Формат карты: имя mesh-адрес имя-swarm ПУБЛИЧНЫЙ-адрес — последний столбец даёт
+  # запасной путь туда же, когда меша ещё нет (установка) или он уже упал (авария).
+  mapbody="$(node_lines | awk '{print $1" "$3" "$1" "$2}')"
   { cat "$REPO/scripts/peer-fetch.sh"; } | probe "$ip" "$pw" \
       'cat > /usr/local/bin/peer-fetch.sh && chmod 755 /usr/local/bin/peer-fetch.sh' 2>/dev/null \
     && ok "peer-fetch на месте" || warn "peer-fetch не доставился"
@@ -170,20 +172,17 @@ do_add() {
   ok "установщик отработал (детали: $LOG)"
 
   say "== 4/6 nodes.map на всех нодах =="
-  local n ipn line
+  # Карту ПЕРЕСОБИРАЕМ из инвентаря целиком: она производна от реестра, и «дописать
+  # строку» — значит оставить старые строки без публичных адресов (запасной путь
+  # при упавшем меше). Формат: имя mesh-адрес имя-swarm публичный-адрес.
+  local n ipn mapbody
+  mapbody="$(node_lines | awk '{print $1" "$3" "$1" "$2}')"
   for n in $(node_names); do
     ipn="$(node_ip_of "$n")"
-    line="$n $mip $name"
-    [ "$n" = "$name" ] && line="$name $mip $name"
-    if [ "$n" = "$name" ]; then
-      ssh -p 2222 -o BatchMode=yes "root@$ipn" "grep -qx '$name $mip $name' $MAP || echo '$name $mip $name' >> $MAP" 2>/dev/null \
-        || warn "$n: карту не дописал"
-    else
-      ssh -p 2222 -o BatchMode=yes "root@$ipn" "grep -qx '$name $mip $name' $MAP || echo '$name $mip $name' >> $MAP" 2>/dev/null \
-        || warn "$n: карту не дописал"
-    fi
+    printf '%s\n' "$mapbody" | ssh -p 2222 -o BatchMode=yes "root@$ipn" \
+      "cat > $MAP && chmod 600 $MAP" 2>/dev/null || warn "$n: карту не записал"
   done
-  ok "строка '$name $mip $name' добавлена в nodes.map везде (сверьте с docker node ls)"
+  ok "nodes.map пересобрана из инвентаря на $(node_names | wc -l) нодах (4 столбца)"
 
   say "== 5/6 базы данных =="
   if [ "$with_db" = 1 ] && [ "${ram:-0}" -ge 1800 ]; then
