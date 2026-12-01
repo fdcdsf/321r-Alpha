@@ -147,6 +147,12 @@ do_add() {
   fi
 
   say "== 3/6 установщик (доступ, меш, swarm, слой БД, dns, агенты) =="
+  # Инструменты — ДО установки: шаг меша уже может звать peer-fetch, а base раздаёт
+  # скрипты позже и из своей копии. Кладём напрямую, чтобы ничего не ждало другого.
+  say "  доставляю peer-fetch на ноду (нужен шагу меша)..."
+  { cat "$REPO/scripts/peer-fetch.sh"; } | probe "$ip" "$pw" \
+      'cat > /usr/local/bin/peer-fetch.sh && chmod 755 /usr/local/bin/peer-fetch.sh' 2>/dev/null \
+    && ok "peer-fetch на месте" || warn "peer-fetch не доставился — шаг меша может попросить его сам"
   export R321_NODE_PASSWORD="$pw"
   ( cd "$REPO" && ./install/install.sh --from=preflight --to=swarm ) >>"$LOG" 2>&1 \
     || die "шаг preflight..swarm не прошёл — см. $LOG"
