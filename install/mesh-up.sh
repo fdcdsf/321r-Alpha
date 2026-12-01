@@ -138,7 +138,14 @@ for a in $(node_names); do
     sleep 5
   done
   if [ "${hs:-0}" -ge "$need" ]; then ok "$a: рукопожатия со всеми ($hs/$need)"; else warn "$a: рукопожатий $hs из $need"; bad=1; fi
-  ping_ok="$(nssh "$a" "for m in $(node_names | grep -v "^$a\$" | while read -r p; do node_mesh "$p"; done | tr '\n' ' '); do ping -c1 -W2 \$m >/dev/null 2>&1 && echo ok; done | wc -l")"
+  # пинг — с той же выдержкой: сразу после рестартов туннеля один пинг может
+  # и потеряться, и это не повод объявлять меш несоздавшимся (альфа-тест).
+  ping_ok=0
+  for i in $(seq 1 12); do
+    ping_ok="$(nssh "$a" "for m in $(node_names | grep -v "^$a\$" | while read -r p; do node_mesh "$p"; done | tr '\n' ' '); do ping -c1 -W2 \$m >/dev/null 2>&1 && echo ok; done | wc -l")"
+    [ "${ping_ok:-0}" -ge "$need" ] && break
+    sleep 5
+  done
   [ "$ping_ok" -ge "$need" ] && ok "$a: ping до всех соседей через меш" || { warn "$a: ping до соседей: $ping_ok из $need"; bad=1; }
 done
 [ "$bad" = 0 ] || fail "меш не сошёлся — проверьте wg show на нодах (docs/troubleshooting.md)"
