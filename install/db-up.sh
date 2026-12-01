@@ -82,10 +82,17 @@ for row in "${APPS[@]}"; do
   # «развёрнуто» = контейнеры запущены на ВСЕХ узлах placement. Каталоги данных
   # НЕ годятся как признак (db-add создаёт их заранее везде → недоделка
   # считалась готовой). Частично развёрнутое доделывается повторным db-add.
-  deployed=1
+  # НЕДОСТУПНОСТЬ узла — не признак «не развёрнуто»: пересоздание живой группы
+  # из-за мигания связи убивает данные (альфа-тест: komodo чудом уцелел).
+  # Узел не отвечает → стоп и честный отчёт, решение за оператором.
+  deployed=1; unreachable=""
   for a in $(app_placement "$row"); do
+    nssh "$a" 'true' 2>/dev/null || { unreachable="$a"; deployed=""; break; }
     if ! nssh "$a" "docker ps --format '{{.Names}}' | grep -qx $dir"; then deployed=0; break; fi
   done
+  if [ -n "$unreachable" ]; then
+    fail "$app: узел $unreachable недоступен — НЕ пересоздаю группу (риск данных). Проверьте связь: peer-fetch.sh donors; повторите шаг."
+  fi
   if [ "$deployed" = 1 ]; then
     ok "$app: уже развёрнут (секрет разложен на все ноды) — пропускаю"
     continue
