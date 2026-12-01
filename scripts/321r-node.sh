@@ -116,7 +116,14 @@ do_add() {
   do_check "$ip" "$pw" >/dev/null   # факты уже печатались; тут важен код возврата
   local ram; ram="$(probe "$ip" "$pw" 'awk "/MemTotal/{print int(\$2/1024)}" /proc/meminfo')"
   [ -n "$role" ] || { role=work; [ "${ram:-0}" -ge 8000 ] && role=state; [ "${ram:-0}" -lt 2000 ] && role=bulk; }
-  local mip; mip="$(next_mesh_ip)"
+  # mesh-адрес: новый — следующий свободный; при возобновлении — УЖЕ закреплённый
+  # в инвентаре (иначе адрес поедет и nodes.map разойдётся с реестром).
+  local mip
+  if in_cluster "$name"; then
+    mip="$(node_lines | awk -v a="$name" '$1==a{print $3}')"
+  else
+    mip="$(next_mesh_ip)"
+  fi
   say "  имя=$name, mesh=$mip, роль=$role, RAM=${ram:-?} МБ"
 
   if [ "$assume" != 1 ]; then
