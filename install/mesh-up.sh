@@ -137,7 +137,12 @@ for a in $(node_names); do
     [ "${hs:-0}" -ge "$need" ] && break
     sleep 5
   done
-  if [ "${hs:-0}" -ge "$need" ]; then ok "$a: рукопожатия со всеми ($hs/$need)"; else warn "$a: рукопожатий $hs из $need"; bad=1; fi
+  if [ "${hs:-0}" -ge "$need" ]; then ok "$a: рукопожатия со всеми ($hs/$need)"; else
+    # называем, КОГО не хватает (по mesh-адресам): «4 из 5» не диагностируется
+    miss="$(nssh "$a" 'bin=$(command -v awg || command -v wg); "$bin" show wg0 dump 2>/dev/null | awk "\$6==0{print \$5}" | tr "\n" " "' 2>/dev/null || echo '?')"
+    warn "$a: рукопожатий $hs из $need; без рукопожатия: ${miss:-неизвестно}"
+    bad=1
+  fi
   # пинг — с той же выдержкой: сразу после рестартов туннеля один пинг может
   # и потеряться, и это не повод объявлять меш несоздавшимся (альфа-тест).
   ping_ok=0
