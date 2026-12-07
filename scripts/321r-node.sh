@@ -189,6 +189,11 @@ do_add() {
     || die "шаг db не прошёл — см. $LOG"
   ( cd "$REPO" && ./install/install.sh --from=dns --to=dns ) >>"$LOG" 2>&1 \
     || die "шаг dns не прошёл — см. $LOG"
+  # backup — ОБЯЗАТЕЛЬНЫЙ шаг: он генерирует расписание бэкапов с окном под ноду
+  # и цепочку копий; без него нода остаётся без бэкапов вообще (альфа-тест:
+  # дайджест честно сообщил «den1: бэкапа НИКОГДА не было»).
+  ( cd "$REPO" && ./install/install.sh --from=backup --to=backup ) >>"$LOG" 2>&1 \
+    || die "шаг backup не прошёл — см. $LOG"
   ( cd "$REPO" && ./install/install.sh --from=pangolin --to=komodo ) >>"$LOG" 2>&1 \
     || die "шаг pangolin..komodo не прошёл — см. $LOG"
   ok "установщик отработал (детали: $LOG)"
