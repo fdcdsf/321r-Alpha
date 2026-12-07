@@ -149,6 +149,27 @@ survival_on() {
   done
 }
 
+  # Фенс не должен держаться вечно из-за того, что сам узел выпал из роя Swarm:
+  # если через VIP отвечает живой первичный — узел НЕ изолирован, изоляцию снимаем.
+  # (Альфа-тест: hel1 выпала из роя, её вердикт «кворум вернулся» зависел от Swarm —
+  # петля, и контейнеры стояли под DROP сутками.)
+  if [ "$QUORUM_OK" = 0 ] && [ -f "$STATE_DIR/fenced" ]; then
+    for REG2 in /etc/db/apps.d/*.yaml; do
+      [ -f "$REG2" ] || continue
+      a2="$(sed -n 's/^name: *//p' "$REG2" | head -1)"
+      p2="$(sed -n 's/^port: *//p' "$REG2" | head -1 | tr -d ' ')"
+      e2="$(sed -n 's/^engine: *//p' "$REG2" | head -1 | tr -d ' ')"
+      [ "$e2" = pg ] || continue
+      al2="$(docker exec -u postgres "pg-$a2" sh -c "PGPASSWORD=\$POSTGRES_PASSWORD psql -h 10.66.0.99 -p ${p2:-5432} -U postgres -tAc 'SELECT NOT pg_is_in_recovery()'" 2>/dev/null || true)"
+      if [ "$al2" = t ]; then
+        log "$a2: через VIP отвечает живой первичный — узел не изолирован, фенс снимаю"
+        fence_off || true
+        rm -f "$STATE_DIR/fenced"
+        break
+      fi
+    done
+  fi
+
 survival_tick() {
   [ -f "$STATE_DIR/survival" ] && return 0
   local lost since
