@@ -48,7 +48,12 @@ if [ -f /etc/amnezia/amneziawg/wg0.conf ] && [ "$(cut -d. -f1 /proc/uptime)" -gt
     hs="$( { awg show wg0 latest-handshakes 2>/dev/null || true; } | awk '{print $2}' | sort -n | tail -1)"
   fi
   stale=1
-  [ -n "$hs" ] && [ "$hs" -gt 0 ] 2>/dev/null && [ $(( $(date +%s) - hs )) -lt 120 ] && stale=0
+  # Порог — 15 минут, а НЕ 120 секунд: WireGuard переустанавливает ключ каждые
+  # 120 с (REKEY_AFTER_TIME), и «рукопожатие 120-секундной давности» — норма.
+  # Порог на границе ре-киа превращал лечение в пилу: рестарт туннеля каждые
+  # 2 минуты → обрывы raft → потеря кворума Swarm → ФЕНС → шторм «голос не
+  # записан» (вся серия тревог альфа-теста — от этого порога).
+  [ -n "$hs" ] && [ "$hs" -gt 0 ] 2>/dev/null && [ $(( $(date +%s) - hs )) -lt 900 ] && stale=0
   if [ "$(systemctl is-active awg0 2>/dev/null || true)" = "active" ] && [ "$stale" = 0 ]; then
     rm -f /run/321r-mesh-heal.state   # меш здоров — ограничение на повторы снимается
   else
@@ -60,7 +65,7 @@ if [ -f /etc/amnezia/amneziawg/wg0.conf ] && [ "$(cut -d. -f1 /proc/uptime)" -gt
       (
         flock -n 9 || exit 0
         touch /run/321r-mesh-heal.state
-        echo "$(date -Is) mesh-heal: awg0 неактивен или рукопожатия старше 120 с (hs=${hs:-нет}) — перезапуск" >> /var/log/mesh-heal.log
+        echo "$(date -Is) mesh-heal: awg0 неактивен или рукопожатия старше 15 мин (hs=${hs:-нет}) — перезапуск" >> /var/log/mesh-heal.log
         systemctl restart awg0 >/dev/null 2>&1 || true
       ) 9>/var/lock/321r-mesh-heal.lock
     fi
