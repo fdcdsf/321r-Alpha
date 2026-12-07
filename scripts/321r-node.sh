@@ -242,26 +242,48 @@ do_remove() {
   local total; total="$(node_names | wc -l)"
   [ "$total" -gt 3 ] || die "в кластере $total нод(ы) — правило: минимум 3, снятие отменено"
 
+  # СЦЕНАРИЙ ОПРЕДЕЛЯЕТСЯ САМ: узел достижим — плановое снятие; нет — «датацентр
+  # исчез». Предупреждать заранее не будут, и требовать ssh к мёртвому серверу
+  # нельзя: выжившие обязаны вычистить призрак сами (альфа-тест, правка пользователя).
+  local nipa; nipa="$(node_ip_of "$name" 2>/dev/null || node_mesh "$name")"
+  local lost=1
+  [ -n "$nipa" ] && ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=6 "root@$nipa" 'true' 2>/dev/null && lost=0
+
   say "== проверки безопасности =="
-  # 1) первичные БД не должны остаться на уходящей ноде
+  if [ "$lost" = 1 ]; then
+    warn "$name НЕДОСТУПЕН — рассматриваю как потерянный узел (датацентр/сервер исчез)"
+    warn "его данные на диске недоступны: полагаюсь на копии по правилу 3-2-1"
+  fi
+  # 1) первичные БД: на живой ноде — просим перенести; на потерянной — db-guard уже
+  #    назначил нового (фейловер), но сверяем реестр, чтобы не осталось вранья.
   local app prim
   for app in $(ls /etc/db/apps.d/*.yaml 2>/dev/null | sed 's#.*/##; s/\.yaml$//'); do
-    prim="$(awk -v a="$name" 'BEGIN{RS=""} /placement/ && $0 ~ a {print}' /etc/db/apps.d/$app.yaml 2>/dev/null | head -1)"
     if grep -q "^primary: *$name" "/etc/db/apps.d/$app.yaml" 2>/dev/null; then
-      warn "на $name declared первичный $app — сначала app-move $app $name <другая>"
+      if [ "$lost" = 1 ]; then
+        warn "реестр считает первичным $app потерянную ноду — правлю после снятия (db-guard уже назначил нового)"
+      else
+        warn "на $name первичный $app — сначала app-move $app $name <другая>"
+      fi
     fi
   done
-  # 2) живой первичный ищем по данным
-  local n ipn rec
-  for app in $(ls /etc/db/apps.d/*.yaml 2>/dev/null | sed 's#.*/##; s/\.yaml$//'); do
-    engine="$(sed -n 's/^engine: *//p' /etc/db/apps.d/$app.yaml | tr -d ' ')"
-    [ "$engine" = pg ] || continue
-    rec="$(ssh -p 2222 -o BatchMode=yes "root@$(node_ip_of "$name")" "docker exec -u postgres pg-$app psql -U postgres -tAc 'SELECT pg_is_in_recovery()'" 2>/dev/null || echo '?')"
-    [ "$rec" = f ] && warn "$name держит ПЕРВИЧНЫЙ $app — сначала app-move $app $name <другая>"
-  done
+  # 2) живой первичный ищем по данным (только для достижимой ноды)
+  local n rec
+  if [ "$lost" = 0 ]; then
+    for app in $(ls /etc/db/apps.d/*.yaml 2>/dev/null | sed 's#.*/##; s/\.yaml$//'); do
+      engine="$(sed -n 's/^engine: *//p' "/etc/db/apps.d/$app.yaml" | tr -d ' ')"
+      [ "$engine" = pg ] || continue
+      rec="$(ssh -p 2222 -o BatchMode=yes "root@$nipa" "docker exec -u postgres pg-$app psql -U postgres -tAc 'SELECT pg_is_in_recovery()'" 2>/dev/null || echo '?')"
+      [ "$rec" = f ] && warn "$name держит ПЕРВИЧНЫЙ $app — сначала app-move $app $name <другая>"
+    done
+  fi
   echo
-  say "что будет сделано: нода уходит из placement всех БД (данные остаются на диске),"
-  say "из инвентаря, из nodes.map на всех нодах и из Swarm. Сервер НЕ стирается."
+  if [ "$lost" = 1 ]; then
+    say "что будет сделано (узел потерян): призрак вычищается силами выживших —"
+    say "placement БД, инвентарь, nodes.map, запись в Swarm. Ничего не шлём на мёртвый сервер."
+  else
+    say "что будет сделано: нода уходит из placement всех БД (данные остаются на диске),"
+    say "из инвентаря, из nodes.map на всех нодах и из Swarm. Сервер НЕ стирается."
+  fi
   if [ "$assume" != 1 ]; then
     printf '  Вывести ноду %s? [y/N] ' "$name"; read -r ans
     case "$ans" in y|Y|д|Д|да|Да) : ;; *) say "отменено"; exit 0 ;; esac
@@ -318,7 +340,11 @@ do_status() {
   for n in $(node_names); do
     printf '  %-8s %-16s mesh=%-12s роль=%s\n' "$n" "$(node_ip_of "$n")" "$(node_mesh "$n" 2>/dev/null || echo '?')" "$(node_role "$n")"
   done
-  say "всего нод: $(node_names | wc -l); инвентарь: $INV"
+  # Живучесть — не украшение: она отвечает на вопрос «датацентр исчез — выживем?».
+  # Кворум менеджеров Swarm: ⌊M/2⌋+1; потерять без потери решений можно M-(⌊M/2⌋+1).
+  local m; m="$(node_names | wc -l)"
+  say "живучесть: переживает внезапную потерю $(( m - (m / 2 + 1) )) узлов (кворум $(( m / 2 + 1 )) из $m)"
+  say "всего нод: $m; инвентарь: $INV"
 }
 
 case "${1:-}" in
