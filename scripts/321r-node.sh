@@ -277,22 +277,10 @@ do_remove() {
     fi
   done
 
-  say "== 2/4 инвентарь и nodes.map =="
-  local tmp; tmp="$(mktemp)"
-  grep -v "\"$name " "$INV" > "$tmp" && mv "$tmp" "$INV"
-  rm -f "/var/lib/321r/enrolled-$name"   # маркер полного ввода больше не актуален
-  ok "inventory.conf: строка $name удалена"
-  for n in $(node_names) "$name"; do
-    ipn="$(node_ip_of "$n")"; [ -n "$ipn" ] || ipn="$(node_mesh "$n")"
-    ssh -p 2222 -o BatchMode=yes "root@$ipn" "sed -i '/^$name /d' $MAP" 2>/dev/null || warn "$n: строку не удалил"
-  done
-  ok "nodes.map: строка $name удалена везде"
-
-  say "== 3/4 Swarm =="
-  # Менеджера нельзя удалить без понижения; а ЖИВОЙ узел нельзя удалить со стороны
-  # менеджера вовсе («is not down and can't be removed») — сначала он выходит сам.
-  # Оба правила вылезли в альфа-тесте снятия.
-  ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=8 "root@$(node_ip_of "$name" 2>/dev/null || node_mesh "$name")" \
+  say "== 2/4 Swarm (пока нода ещё достижима по своим адресам!) =="
+  # ПОРЯДОК ВАЖЕН: адреса ноды стираются следующим шагом, и «выйти из роя»
+  # потом уже некому (альфа-тест: запись в рое оставалась навсегда).
+  ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=8 "root@$(node_ip_of "$name")" \
     'docker swarm leave --force >/dev/null 2>&1' 2>/dev/null || true
   docker node update --availability drain "$name" 2>/dev/null || true
   docker node demote "$name" 2>/dev/null || true
@@ -306,6 +294,17 @@ do_remove() {
   else
     warn "$name: не удалился из Swarm — выполните: docker node demote $name && docker node rm $name"
   fi
+
+  say "== 3/4 инвентарь и nodes.map =="
+  local tmp; tmp="$(mktemp)"
+  grep -v "\"$name " "$INV" > "$tmp" && mv "$tmp" "$INV"
+  rm -f "/var/lib/321r/enrolled-$name"   # маркер полного ввода больше не актуален
+  ok "inventory.conf: строка $name удалена"
+  for n in $(node_names) "$name"; do
+    ipn="$(node_ip_of "$n")"; [ -n "$ipn" ] || ipn="$(node_mesh "$n")"
+    ssh -p 2222 -o BatchMode=yes "root@$ipn" "sed -i '/^$name /d' $MAP" 2>/dev/null || warn "$n: строку не удалил"
+  done
+  ok "nodes.map: строка $name удалена везде"
 
   say "== 4/4 бэкапы и мониторинг =="
   say "  цепочка копий пересчитается из nodes.map автоматически; Zabbix: уберите хост $name"
