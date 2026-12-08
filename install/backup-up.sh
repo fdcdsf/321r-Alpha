@@ -62,7 +62,7 @@ for a in $(node_names); do
   # старая схема «файл на задачу» заменяется единым 321r — дубли убираем 
   nssh "$a" 'rm -f /etc/cron.d/backup321r /etc/cron.d/backup-beacon /etc/cron.d/backup-verify \
               /etc/cron.d/tg-export /etc/cron.d/tg-watch /etc/cron.d/tg-digest
-    crontab -l 2>/dev/null | grep -v unhealthy-restart | crontab - 2>/dev/null || true'
+    crontab -l 2>/dev/null | grep -vE "unhealthy-restart|321r-heal" | crontab - 2>/dev/null || true'
   win="$(backup_window "$a")"
   cron="# 321r · бэкапы и дозор (генерирует install/backup-up.sh)
 ${win#*:} ${win%:*} * * * root /usr/local/bin/backup-321r.sh >> /var/log/backup321r.log 2>&1
@@ -70,7 +70,7 @@ ${win#*:} ${win%:*} * * * root /usr/local/bin/backup-321r.sh >> /var/log/backup3
 20 5 * * 0 root /usr/local/bin/backup-verify.sh >> /var/log/backup-verify.log 2>&1
 5 * * * * root /usr/local/bin/tg-watch.sh >> /var/log/tg-watch.log 2>&1
 5 6 1 * * root /usr/local/bin/tg-export.sh >> /var/log/tg-export.log 2>&1
-* * * * * root /usr/local/bin/unhealthy-restart.sh >> /var/log/unhealthy-restart.log 2>&1"
+* * * * * root /usr/local/bin/321r-heal.sh >> /var/log/321r-heal.log 2>&1"
   if [ "$a" = "$CONTROL" ]; then
     cron="$cron
 0 9 * * * root /usr/local/bin/tg-digest.sh >> /var/log/tg-digest.log 2>&1"
